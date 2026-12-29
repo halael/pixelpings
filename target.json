@@ -1,9 +1,9 @@
 {
   "active": true,
-  "x": 655,
-  "y": 402,
-  "size": 5,
-  "stack": 3,
+  "x": 1416,
+  "y": 353,
+  "size": 2,
+  "stack": false,
   "tight": false,
   "ground": "pink"
 }
