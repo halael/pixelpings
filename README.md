@@ -11,77 +11,43 @@ You need macOS or Linux, Python 3.9 or newer, and a network with IPv6 (the congr
 
 ### On a laptop
 
-1. Check that you have IPv6. This should get replies:
+1. Download the script:
 
    ```bash
-   ping6 -c 3 pixelpings.ffmuc.net        # on Linux: ping -6 -c 3 pixelpings.ffmuc.net
-   ```
-
-2. Download the script into an empty folder:
-
-   ```bash
-   mkdir newline && cd newline
    curl -O https://raw.githubusercontent.com/halael/pixelpings/main/team.py
    ```
 
-3. Start it:
+2. Start it:
 
    ```bash
    python3 team.py
    ```
 
-   On a Mac, use this instead so it doesn't fall asleep while the lid is open:
+   On a Mac, use `caffeinate -i -s python3 team.py` so it doesn't fall asleep while the lid is open.
 
-   ```bash
-   caffeinate -i -s python3 team.py
-   ```
-
-4. Leave it running and keep your laptop awake. Closing the lid stops it. Press Ctrl+C to stop.
-
-If Linux says "Operation not permitted", run it with `sudo`.
+3. Leave it running and keep your laptop awake. Closing the lid stops it. Press Ctrl+C to stop.
 
 ### On a server or VM
 
-Only on a wired connection with its own IPv6, not on Wi-Fi.
-
-1. Check that you have IPv6. This should get replies:
+1. Download the script:
 
    ```bash
-   ping -6 -c 3 pixelpings.ffmuc.net
-   ```
-
-2. Let normal users send pings, so you don't need `sudo`. Ubuntu 24.04 and other newer systems don't allow it by default:
-
-   ```bash
-   sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
-   echo 'net.ipv4.ping_group_range = 0 2147483647' | sudo tee /etc/sysctl.d/60-ping-group.conf
-   ```
-
-   The setting says `ipv4`, but it covers IPv6 pings too. The second line keeps it after a reboot.
-
-3. Download the script into an empty folder:
-
-   ```bash
-   mkdir newline && cd newline
    curl -O https://raw.githubusercontent.com/halael/pixelpings/main/team.py
    ```
 
-4. Start it in `tmux` or `screen`, so it keeps running when you log out:
+2. Start it, in `tmux` or `screen` so it keeps running when you log out:
 
    ```bash
-   tmux new -s newline
    python3 team.py --rate 10000 --nonstop
    ```
 
-   Press Ctrl+B and then D to leave it running. `tmux attach -t newline` brings it back.
+   This sends up to 10,000 pings per second and keeps repainting nonstop: about 55 GB of traffic a day. Only on a wired connection, not on Wi-Fi.
 
-`--rate 10000` sends up to 10,000 pings per second instead of 300. `--nonstop` never sleeps and keeps repainting the whole badge between checks. Together that is about 5 Mbit/s, or roughly 55 GB a day, so check what your host charges for outgoing traffic. Leave out `--nonstop` to send only when something is broken.
+If Linux says "Operation not permitted", run it with `sudo`.
 
-### Updates
+No IPv6? Test with `ping6 pixelpings.ffmuc.net` (or `ping -6` on Linux).
 
-`team.py` downloads `paint_newline.py` next to itself and runs it in team mode. Every minute or two it checks the repo for a newer version and restarts the painter with it, so you never have to download it again. If the painter crashes, it starts again.
-
-This means your computer runs whatever is in this repo's `main` branch, also later changes. Only use it if you trust the people who can push here. To run a fixed version instead, download `paint_newline.py` and run `python3 paint_newline.py --team`.
+`team.py` keeps itself up to date: every minute or two it downloads the newest `paint_newline.py` from this repo and restarts with it. So your computer runs whatever is in `main`, also later changes. Only use it if you trust the people who can push here. To run a fixed version instead, download `paint_newline.py` and run `python3 paint_newline.py --team`.
 
 ## How team mode works
 
