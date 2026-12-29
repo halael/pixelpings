@@ -123,6 +123,54 @@ def dress(img, size):
     return out
 
 
+GOLD, CYAN = (0xFF, 0xD2, 0x3F), (0x5F, 0xE8, 0xFF)
+
+
+def decorate(img, size):
+    """Add a > prompt on the left, a cursor on the right and some sparkles. Letters stay where they are.
+
+    Returns (wider image, how many pixels were added on the left).
+    """
+    if LOOK not in LOOKS or STACKED or INK != WHITE or size < 3:
+        return img, 0
+    cols, shadow, edge = LOOKS[LOOK]
+    h, w, left, right = len(img), len(img[0]), 2 * size, 2 * size + 2
+
+    def ground(x, y):
+        v = y / (h - 1) * (len(cols) - 1)
+        n = min(int(v), len(cols) - 2)
+        return cols[n + 1] if (v - n) * 16 > BAYER[y // 2 % 4][x // 2 % 4] + 0.5 else cols[n]
+
+    out = [[ground(x, y) for x in range(-left, 0)] + img[y] + [ground(x, y) for x in range(w, w + right)] for y in range(h)]
+    total, d = left + w + right, max(1, size // 2)
+
+    def dot(x, y, n, rgb, only=None):
+        for yy in range(y, min(h, y + n)):
+            for xx in range(max(0, x), min(total, x + n)):
+                if only is None or out[yy][xx] in only:
+                    out[yy][xx] = rgb
+
+    arrow = [(1 + d * c, h // 2 - (5 * d) // 2 + d * n) for n, c in enumerate((0, 1, 2, 1, 0))]
+    for rgb, off in ((shadow, 1), (GOLD, 0)):
+        for x, y in arrow:
+            dot(x + off, y + off, d + (d > 1), rgb)
+    x0, x1 = left + w + 2, total - 3                 # the cursor: a gold block with the same shadow
+    for y in range(1 + size, h - size):
+        for x in range(x0, x1 + 2):
+            if x < x1 and y < h - size - 1:
+                out[y][x] = GOLD
+            elif x > x0 and y > 1 + size:
+                out[y][x] = shadow
+    free = set(cols)
+    for letter, col, row, rgb in ((3, 3, 1, GOLD), (3, 4.4, 3, CYAN), (7, 1, 1, CYAN), (7, 3, 2.6, GOLD), (7, 4.4, 0.8, WHITE)):
+        x, y = left + 2 + int((6 * letter + col) * size), 1 + int(row * size)
+        arm = 1 if rgb == WHITE else 2               # a small four-pointed star
+        for k in range(-arm, arm + 1):
+            dot(x + k, y, 1, rgb, free)
+            dot(x, y + k, 1, rgb, free)
+    return out, left
+
+
 def address(x, y, rgb):
     r, g, b = rgb
     # x and y go into the address as decimal digits; the last byte must be 00
@@ -858,7 +906,7 @@ def read_target(url=TARGET):
         raise ValueError("target is not an object")
     out = {"active": t.get("active", True), "stack": t.get("stack", False), "tight": t.get("tight", False),
            "x": t.get("x"), "y": t.get("y"), "size": t.get("size"), "ground": t.get("ground", "pink"),
-           "scroll": t.get("scroll", 0), "look": t.get("look", "plain")}
+           "scroll": t.get("scroll", 0), "look": t.get("look", "plain"), "decorate": t.get("decorate") is True}
     if not isinstance(out["look"], str) or out["look"] not in LOOKS:
         out["look"] = "plain"                        # also for looks a newer version may have
     if type(out["scroll"]) not in (int, float) or not 0 <= out["scroll"] <= 20:
@@ -920,17 +968,21 @@ def team(sock, rate, nonstop=False):
                 print(f"{time.strftime('%H:%M:%S')}  The team is paused. Waiting ...", flush=True)
             time.sleep(max(1, state["next"] - time.monotonic()))
             continue
-        img = badge(t["size"])
-        print(f"\nTeam target: {len(img[0])}x{len(img)} at {t['x']},{t['y']}. Ctrl+C stops.", flush=True)
+        img, x, y = badge(t["size"]), t["x"], t["y"]
+        if t["decorate"] and not t["scroll"]:
+            more, left = decorate(img, t["size"])
+            if x >= left and x - left + len(more[0]) <= W:
+                img, x = more, x - left
+        print(f"\nTeam target: {len(img[0])}x{len(img)} at {x},{y}. Ctrl+C stops.", flush=True)
         if t["scroll"] and t["stack"] is False:
             scroll_watch(sock, t["x"], t["y"], rate, t["size"], t["scroll"], moved=refresh)
             continue
         if LIVE and time.monotonic() >= state["live_again"]:
-            if live_watch(sock, img, t["x"], t["y"], rate, refresh, nonstop):
+            if live_watch(sock, img, x, y, rate, refresh, nonstop):
                 continue
             state["live_again"] = time.monotonic() + random.uniform(600, 900)
             print("\nCan't follow the live stream here. Checking the board the old way for a while.", flush=True)
-        watch(sock, img, t["x"], t["y"], rate, t["size"], moved=refresh_or_live, nonstop=nonstop)
+        watch(sock, img, x, y, rate, t["size"], moved=refresh_or_live, nonstop=nonstop)
 
 
 def main():

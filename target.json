@@ -7,5 +7,6 @@
   "tight": false,
   "ground": "pink",
   "scroll": 0,
-  "look": "arcade"
+  "look": "arcade",
+  "decorate": true
 }
