@@ -70,7 +70,13 @@ def stop(child):
             child.wait()
 
 
+def terminate(signum, frame):
+    # A service manager normally sends SIGTERM, not a terminal Ctrl+C.
+    raise KeyboardInterrupt
+
+
 def main():
+    signal.signal(signal.SIGTERM, terminate)
     args = [a for a in sys.argv[1:] if a != "--team"]
     if "-h" in args or "--help" in args:
         print(__doc__)
@@ -82,7 +88,7 @@ def main():
             subprocess.run([sys.executable, str(PAINTER), "--help"])
         return
 
-    child, ran_long, known, fallback_at = None, False, None, 0
+    child, known, fallback_at, failures = None, None, 0, 0
     try:
         while True:
             changed, commit = False, latest_commit()
@@ -109,19 +115,21 @@ def main():
             try:                                     # wait for the next check, or for a crash
                 rc = child.wait(random.uniform(*CHECK))
             except subprocess.TimeoutExpired:
-                ran_long = True
+                if time.monotonic() - started >= 120:
+                    failures = 0
                 continue
             child = None
-            if rc == 2 and not ran_long and time.monotonic() - started < 10:
+            if rc == 2 and time.monotonic() - started < 10:
                 sys.exit(2)                          # wrong options: the painter already said why
-            print(f"\n[team] The painter stopped (exit code {rc}). Starting again in 30s ...", flush=True)
-            time.sleep(30)
+            failures = failures + 1 if time.monotonic() - started < 120 else 1
+            delay = min(300, 30 * 2 ** min(failures - 1, 4))
+            print(f"\n[team] The painter stopped (exit code {rc}). Starting again in {delay}s ...", flush=True)
+            time.sleep(delay)
     except KeyboardInterrupt:
-        if child:                                    # it got Ctrl+C from the terminal too
-            try:
-                child.wait(10)
-            except subprocess.TimeoutExpired:
-                child.kill()
+        print("\n[team] Stopping.", flush=True)
+    finally:
+        if child:
+            stop(child)
 
 
 if __name__ == "__main__":
