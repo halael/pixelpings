@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Run paint_newline.py --team and keep it up to date.
 
-Every minute or two this downloads paint_newline.py from the repo. When it changed,
-the painter restarts with the new version. When the painter crashes, it starts again.
+Every 20 seconds or so this asks GitHub which commit the repo's main branch is on. When
+that changed, it downloads paint_newline.py from exactly that commit and, if the file is
+different, restarts the painter with it. When the painter crashes, it starts again.
 Any options are passed on, for example:
 
   python3 team.py                          laptops
@@ -11,17 +12,33 @@ Any options are passed on, for example:
 This runs whatever is in the repo's main branch, so only use it if you trust the people
 who can push there. Ctrl+C stops it.
 """
-import os, random, signal, subprocess, sys, time, urllib.request
+import os, random, re, signal, subprocess, sys, time, urllib.request
 from pathlib import Path
 
-SOURCE = "https://raw.githubusercontent.com/halael/pixelpings/main/paint_newline.py"
+# The same small request "git fetch" starts with: always current, and not rate limited like the API.
+REFS = "https://github.com/halael/pixelpings.git/info/refs?service=git-upload-pack"
+# raw.githubusercontent.com/.../main/ can lag behind main by minutes; a commit's own address can't.
+SOURCE = "https://raw.githubusercontent.com/halael/pixelpings/{}/paint_newline.py"
 PAINTER = Path(__file__).resolve().with_name("paint_newline.py")
+CHECK = (15, 25)                                     # seconds between checks
 
 
-def download():
-    """Return the newest painter as bytes, or None if it can't be read or doesn't look right."""
+def latest_commit():
+    """The commit main is on now, or None if GitHub can't be asked."""
     try:
-        req = urllib.request.Request(f"{SOURCE}?{int(time.time())}", headers={"User-Agent": "newline-team"})
+        req = urllib.request.Request(REFS, headers={"User-Agent": "newline-team"})
+        with urllib.request.urlopen(req, timeout=15) as res:
+            found = re.search(rb"([0-9a-f]{40}) refs/heads/main", res.read(200_000))
+        return found.group(1).decode() if found else None
+    except Exception:
+        return None
+
+
+def download(ref="main"):
+    """Return the painter at `ref` as bytes, or None if it can't be read or doesn't look right."""
+    try:
+        url = SOURCE.format(ref) + (f"?{int(time.time())}" if ref == "main" else "")
+        req = urllib.request.Request(url, headers={"User-Agent": "newline-team"})
         with urllib.request.urlopen(req, timeout=20) as res:
             code = res.read(1_000_000)
         if not code.startswith(b"#!/usr/bin/env python3"):
@@ -65,24 +82,32 @@ def main():
             subprocess.run([sys.executable, str(PAINTER), "--help"])
         return
 
-    child, ran_long = None, False
+    child, ran_long, known, fallback_at = None, False, None, 0
     try:
         while True:
-            code = download()
-            changed = save(code) if code else False
+            changed, commit = False, latest_commit()
+            if commit and commit != known:           # main moved: fetch that exact version
+                code = download(commit)
+                if code:
+                    changed, known = save(code), commit
+            elif not commit and time.monotonic() >= fallback_at:
+                fallback_at = time.monotonic() + 120  # GitHub's git side is down: use the slow way
+                code = download()
+                changed = save(code) if code else False
             if not PAINTER.exists():
                 print("[team] No painter yet. Trying again in 30s ...", flush=True)
                 time.sleep(30)
                 continue
             if child and changed:
-                print("\n[team] New version of paint_newline.py, restarting ...", flush=True)
+                print(f"\n[team] New version of paint_newline.py ({(known or 'main')[:7]}), restarting ...",
+                      flush=True)
                 stop(child)
                 child = None
             if child is None:
                 started = time.monotonic()
                 child = subprocess.Popen([sys.executable, str(PAINTER), "--team", *args])
             try:                                     # wait for the next check, or for a crash
-                rc = child.wait(random.uniform(60, 120))
+                rc = child.wait(random.uniform(*CHECK))
             except subprocess.TimeoutExpired:
                 ran_long = True
                 continue
