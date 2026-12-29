@@ -45,12 +45,12 @@ This is for people who can push to this repo. Edit `target.json`:
 | --- | --- |
 | `x`, `y` | Top left corner on the 2560x1440 board |
 | `size` | 1 to 8, pixels per letter dot |
-| `stack` | `true`: NEWLINE above .GENT. `false`: one line |
+| `stack` | `true`: NEWLINE above .GENT. `false`: one line. `3`: NEW, LINE and .GENT on three lines |
 | `tight` | `true`: size 4 stacked becomes 168x57 instead of 168x62 |
 | `ground` | `pink` (white letters), `white` or `black` (pink letters). Use the colour the empty board has right now |
 | `active` | `false` pauses everyone |
 
-Stacked sizes: 3 = 127x47, 4 = 168x62, 5 = 209x77, 6 = 250x92.
+Stacked sizes: 3 = 127x47, 4 = 168x62, 5 = 209x77, 6 = 250x92. Three lines: 3 = 91x71, 4 = 120x94, 5 = 149x117, 6 = 178x140.
 
 To find a free spot, save the live board as a picture and look at it. This sends no pings:
 

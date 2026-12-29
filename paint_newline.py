@@ -23,7 +23,7 @@ W, H = 2560, 1440
 MAX_RATE = 48000            # the site's limit per /64, from /api/config
 TIGHT = False                # stacked size 4 squeezed to 168x57
 LETTERS_ONLY = False         # leave the background alone
-STACKED = False              # True: NEWLINE over .GENT, set by --stack
+STACKED = False              # True: NEWLINE over .GENT, 3: NEW over LINE over .GENT
 OFFLINE = (errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ENETDOWN, errno.EHOSTDOWN, errno.EADDRNOTAVAIL)
 PINK, WHITE = (0xFF, 0x2E, 0x6E), (255, 255, 255)
 INK, PAPER = WHITE, PINK      # letters and background, swapped by --invert
@@ -57,8 +57,8 @@ FONT = {
 
 def badge(size=2):
     """Return the badge as rows of (r, g, b): just the URL, white on pink."""
-    lines = ["NEWLINE", ".GENT"] if STACKED else ["NEWLINE.GENT"]
-    w = (6 * len(lines[0]) - 1) * size + 4
+    lines = ["NEW", "LINE", ".GENT"] if STACKED == 3 else ["NEWLINE", ".GENT"] if STACKED else ["NEWLINE.GENT"]
+    w = (6 * max(map(len, lines)) - 1) * size + 4
     h = (8 * len(lines) - 1) * size + 2
     img = [[PAPER] * w for _ in range(h)]
 
@@ -79,7 +79,7 @@ def badge(size=2):
 
     for n, s in enumerate(lines):
         text(s, 1 + 8 * size * n, size)
-    if TIGHT and STACKED and size == 4:
+    if TIGHT and STACKED is True and size == 4:
         # drop one row from the 4th and 7th dot row of each line, and one from the gap
         drop = {1 + 32 * n + k for n in (0, 1) for k in (12, 24)} | {29}
         img = [row for y, row in enumerate(img) if y not in drop]
@@ -471,8 +471,12 @@ def read_target(url=TARGET):
         raise ValueError("target is not an object")
     out = {"active": t.get("active", True), "stack": t.get("stack", False), "tight": t.get("tight", False),
            "x": t.get("x"), "y": t.get("y"), "size": t.get("size"), "ground": t.get("ground", "pink")}
-    if not all(type(out[k]) is bool for k in ("active", "stack", "tight")):
-        raise ValueError("active, stack and tight must be true or false")
+    if out["stack"] == 3 and type(out["stack"]) is int:
+        pass                                         # three lines
+    elif type(out["stack"]) is not bool:
+        raise ValueError("stack must be true, false or 3")
+    if not all(type(out[k]) is bool for k in ("active", "tight")):
+        raise ValueError("active and tight must be true or false")
     if not all(type(out[k]) is int for k in ("x", "y", "size")) or not 1 <= out["size"] <= 8:
         raise ValueError("x, y and size (1-8) must be whole numbers")
     if out["ground"] not in ("pink", "white", "black"):
@@ -535,6 +539,7 @@ def main():
     p.add_argument("--send", action="store_true", help="really paint")
     p.add_argument("--loop", action="store_true", help="watch and repair until Ctrl+C")
     p.add_argument("--stack", action="store_true", help="two lines: NEWLINE over .GENT")
+    p.add_argument("--three", action="store_true", help="three lines: NEW over LINE over .GENT")
     p.add_argument("--tight", action="store_true", help="with --stack --size 4: 168x57 instead of 168x62")
     p.add_argument("--letters-only", action="store_true", help="paint only the letters, not the background")
     p.add_argument("--black", action="store_true", help="pink letters on black")
@@ -549,7 +554,7 @@ def main():
     LETTERS_ONLY = a.letters_only
     if a.letters_only and (a.grow or not a.loop):
         p.error("--letters-only needs --loop and does not work with --grow")
-    set_look(a.stack, a.tight, "black" if a.black else "white" if a.invert else "pink")
+    set_look(3 if a.three else a.stack, a.tight, "black" if a.black else "white" if a.invert else "pink")
     img = badge(a.size)
     w, h = len(img[0]), len(img)
     if not (0 <= a.x <= W - w and 0 <= a.y <= H - h):
