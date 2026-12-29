@@ -1,0 +1,23 @@
+# Install as /etc/systemd/system/pixelpings@.service
+# Start pixelpings@azureuser.service (or another unprivileged user).
+[Unit]
+Description=Pixelpings painter for %i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=%i
+WorkingDirectory=/home/%i/pixelpings
+ExecStart=/usr/bin/python3 -u /home/%i/pixelpings/team.py --rate 300 --daily-mb 2000
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=30s
+TimeoutStopSec=15s
+KillMode=mixed
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
