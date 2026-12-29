@@ -1,0 +1,75 @@
+# NEWLINE.GENT on Pixelpings
+
+Help paint **NEWLINE.GENT** on the [Pixelpings](https://pixelpings.ffmuc.net/) board at 40C3, and keep it there.
+One IPv6 ping paints one pixel, and other people paint over it all the time. The more of us repair it, the better it holds.
+
+[NewLine](https://newline.gent/) is the free hacker event at Hackerspace Gent, 21-23 May 2027.
+
+## Join in
+
+You need macOS or Linux, Python 3.9 or newer, and a network with IPv6 (the congress network has it). There is nothing to install.
+
+```bash
+curl -O https://raw.githubusercontent.com/halael/pixelpings/main/paint_newline.py
+```
+
+```bash
+python3 paint_newline.py --team
+```
+
+Leave it running and keep your laptop awake. Closing the lid stops it. Press Ctrl+C to stop.
+
+On a Mac, this keeps it from falling asleep while the lid is open:
+
+```bash
+caffeinate -i -s python3 paint_newline.py --team
+```
+
+If Linux says "Operation not permitted", run it with `sudo`.
+
+No IPv6? Test with `ping6 pixelpings.ffmuc.net` (or `ping -6` on Linux).
+
+## How team mode works
+
+Everyone paints the same badge in the same place. The place is in [`target.json`](target.json), and every copy of the script checks that file every minute or two. When it changes, everyone moves within about 5 minutes, without restarting.
+
+Each copy looks at the live board, finds the broken pixels and repaints only those, letters first. You don't have to divide the work: the order is random, so several people fill the gaps together.
+
+It sends at most 300 pings per second. The site allows 48,000, but Wi-Fi loses most of them if you go much faster.
+
+## Moving the badge
+
+This is for people who can push to this repo. Edit `target.json`:
+
+| Key | Meaning |
+| --- | --- |
+| `x`, `y` | Top left corner on the 2560x1440 board |
+| `size` | 1 to 8, pixels per letter dot |
+| `stack` | `true`: NEWLINE above .GENT. `false`: one line |
+| `tight` | `true`: size 4 stacked becomes 168x57 instead of 168x62 |
+| `ground` | `pink` (white letters), `white` or `black` (pink letters). Use the colour the empty board has right now |
+| `active` | `false` pauses everyone |
+
+Stacked sizes: 3 = 127x47, 4 = 168x62, 5 = 209x77, 6 = 250x92.
+
+To find a free spot, save the live board as a picture and look at it. This sends no pings:
+
+```bash
+python3 paint_newline.py --snapshot board.png
+```
+
+## Play nice
+
+- Don't put the badge on top of other people's art, flags or text. Use empty space or leftover noise.
+- If someone paints a real picture over us, move instead of fighting it.
+- Keep the default rate.
+
+## Paint on your own
+
+Without `--team` you choose the place yourself. Without `--send` it only writes a preview and sends nothing.
+
+```bash
+python3 paint_newline.py --stack --size 3 --x 1222 --y 58
+```
+
+Run `python3 paint_newline.py --help` for all options.
