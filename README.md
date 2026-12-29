@@ -45,6 +45,14 @@ python3 paint_newline.py --team --rate 10000
 
 The site's limit counts per /64 network, so all copies on one network share those 48,000.
 
+Normally the script sleeps between checks of the board: up to a minute while the badge is intact. On a server or VM you can add `--nonstop`. It never sleeps and keeps repainting the whole badge between checks, broken pixels first, so damage is gone within a fraction of a second:
+
+```bash
+python3 paint_newline.py --team --rate 10000 --nonstop
+```
+
+At 10,000 per second that is about 5 Mbit/s, or roughly 55 GB a day. Check what your host charges for outgoing traffic. Don't use it on a laptop or on Wi-Fi.
+
 ## Moving the badge
 
 This is for people who can push to this repo. Edit `target.json`:

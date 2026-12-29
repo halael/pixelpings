@@ -12,6 +12,8 @@ One IPv6 ping paints one pixel.
   python3 paint_newline.py --snapshot board.png
                                             save a picture of the live board (sends nothing)
   python3 paint_newline.py --suggest        list calm, noisy spots (sends nothing)
+  python3 paint_newline.py --team --rate 10000 --nonstop
+                                            on a server or VM: never sleep, keep repainting
   options: --x 1416 --y 353 --size 2 --rate 300 --stack
 """
 import argparse, errno, http.client, json, random, shutil, socket, struct, sys, time, urllib.request, zlib
@@ -364,12 +366,13 @@ def find_room(rows, before, bx, by, w, h, w2, h2):
     return best and best[1:]
 
 
-def watch(sock, img, bx, by, rate, size=2, max_size=0, grow_after=180, moved=None):
+def watch(sock, img, bx, by, rate, size=2, max_size=0, grow_after=180, moved=None, nonstop=False):
     """Check the canvas, repair only broken pixels, and check less often while it is calm.
 
     With max_size, grow one size after `grow_after` calm seconds if there is free noise
     around the badge, and go back if the bigger badge can't hold.
     With moved, a function, return as soon as it says True.
+    With nonstop, never sleep: between checks, keep repainting the whole badge at `rate`.
     """
     h, w = len(img), len(img[0])
     history, good_since, older, no_grow_until, penalty = [], None, None, 0, 600
@@ -381,6 +384,13 @@ def watch(sock, img, bx, by, rate, size=2, max_size=0, grow_after=180, moved=Non
     pause, fails = fast, 0
     broken_before, last_check, low_since, last_tip = None, None, None, -1e9
     tty = sys.stdout.isatty()
+
+    def keep_painting(seconds):
+        """nonstop: repaint the whole badge over and over for `seconds`."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            paint(sock, [address(bx + x, by + y, img[y][x]) for g in groups for x, y in g], rate)
+
     while True:
         if moved and moved():
             return
@@ -391,6 +401,10 @@ def watch(sock, img, bx, by, rate, size=2, max_size=0, grow_after=180, moved=Non
         except (OSError, ValueError, zlib.error, http.client.HTTPException) as e:
             fails += 1
             delay = min(60, 5 * 2 ** (fails - 1))
+            if nonstop:
+                print(f"\nCan't read the canvas ({e}). Painting blind, next check in {delay}s.", flush=True)
+                keep_painting(delay)
+                continue
             print(f"\nCan't read the canvas ({e}). Painting one pass blind, next check in {delay}s.", flush=True)
             paint(sock, [address(bx + x, by + y, img[y][x]) for g in groups for x, y in g], rate)
             time.sleep(delay)
@@ -407,9 +421,11 @@ def watch(sock, img, bx, by, rate, size=2, max_size=0, grow_after=180, moved=Non
         settled = settled or intact >= 0.7 or now - begun > 300
         low_since = None if intact >= 0.7 or not settled else (low_since or now)
         calm = intact >= 0.99
-        pause = min(slow, pause * 2) if calm else fast
+        pause = fast if nonstop else min(slow, pause * 2) if calm else fast
+        doing = ("nonstop at %d/s" % rate if nonstop
+                 else "calm, next check in %ds" % pause if calm else "repairing at %d/s" % rate)
         line = (f"{time.strftime('%H:%M:%S')}  {intact:6.1%} intact | letters broken {len(broken[0])} | "
-                f"repaired {fixed:.0f}/s | {'calm, next check in %ds' % pause if calm else 'repairing at %d/s' % rate}")
+                f"repaired {fixed:.0f}/s | {doing}")
         if tty:                                      # a wrapped line can't be overwritten in place
             line = line[:shutil.get_terminal_size().columns - 1]
         print(("\r\033[K" if tty else "") + line, end="" if tty else "\n", flush=True)
@@ -441,6 +457,14 @@ def watch(sock, img, bx, by, rate, size=2, max_size=0, grow_after=180, moved=Non
             h, w, total, groups = len(img), len(img[0]), len(img) * len(img[0]), repair_order(img)
             broken_before, low_since, good_since, pause = None, None, None, fast
             no_grow_until, penalty = now + penalty, min(7200, penalty * 2)
+            continue
+
+        if nonstop:                                  # broken pixels first, then everything until the next check
+            start = time.monotonic()
+            for g in broken:
+                if g:
+                    paint(sock, [address(bx + x, by + y, img[y][x]) for x, y in g], rate)
+            keep_painting(pause - (time.monotonic() - start))
             continue
 
         # Pings get lost on Wi-Fi, so repeat the broken pixels for a while, letters first.
@@ -490,7 +514,7 @@ def set_look(stack, tight, ground):
     INK, PAPER = {"pink": (WHITE, PINK), "white": (PINK, WHITE), "black": (PINK, (0, 0, 0))}[ground]
 
 
-def team(sock, rate):
+def team(sock, rate, nonstop=False):
     """Paint the shared target and follow it whenever it changes."""
     state = {"target": None, "next": 0}
 
@@ -526,7 +550,7 @@ def team(sock, rate):
             continue
         img = badge(t["size"])
         print(f"\nTeam target: {len(img[0])}x{len(img)} at {t['x']},{t['y']}. Ctrl+C stops.", flush=True)
-        watch(sock, img, t["x"], t["y"], rate, t["size"], moved=refresh)
+        watch(sock, img, t["x"], t["y"], rate, t["size"], moved=refresh, nonstop=nonstop)
 
 
 def main():
@@ -538,6 +562,8 @@ def main():
     p.add_argument("--size", type=int, default=2, choices=range(1, 9), help="pixels per letter dot")
     p.add_argument("--send", action="store_true", help="really paint")
     p.add_argument("--loop", action="store_true", help="watch and repair until Ctrl+C")
+    p.add_argument("--nonstop", action="store_true",
+                   help="with --team or --loop: never sleep, keep repainting the whole badge (servers and VMs only)")
     p.add_argument("--stack", action="store_true", help="two lines: NEWLINE over .GENT")
     p.add_argument("--three", action="store_true", help="three lines: NEW over LINE over .GENT")
     p.add_argument("--tight", action="store_true", help="with --stack --size 4: 168x57 instead of 168x62")
@@ -554,6 +580,8 @@ def main():
     LETTERS_ONLY = a.letters_only
     if a.letters_only and (a.grow or not a.loop):
         p.error("--letters-only needs --loop and does not work with --grow")
+    if a.nonstop and not (a.team or (a.send and a.loop)):
+        p.error("--nonstop needs --team, or --send --loop")
     set_look(3 if a.three else a.stack, a.tight, "black" if a.black else "white" if a.invert else "pink")
     img = badge(a.size)
     w, h = len(img[0]), len(img)
@@ -592,10 +620,10 @@ def main():
     sock = open_socket()
     try:
         if a.team:
-            team(sock, a.rate)
+            team(sock, a.rate, a.nonstop)
         elif a.loop:
             print(f"Watching {w}x{h} at {a.x},{a.y}. Ctrl+C stops.", flush=True)
-            watch(sock, img, a.x, a.y, a.rate, a.size, a.max_size if a.grow else 0)
+            watch(sock, img, a.x, a.y, a.rate, a.size, a.max_size if a.grow else 0, nonstop=a.nonstop)
         else:
             print(f"Painted {len(targets)} pixels at {a.x},{a.y} in {paint(sock, targets, a.rate):.1f}s")
     except KeyboardInterrupt:
