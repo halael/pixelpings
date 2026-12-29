@@ -18,7 +18,7 @@ One IPv6 ping paints one pixel.
                                             preview a scrolling banner (add --send --loop to paint it)
   options: --x 1416 --y 353 --size 2 --rate 300 --stack
 """
-import argparse, errno, http.client, json, random, shutil, socket, struct, sys, time, urllib.request, zlib
+import argparse, collections, errno, http.client, io, json, random, shutil, socket, struct, sys, threading, time, urllib.request, zlib
 
 STREAM = "https://pixelpings.ffmuc.net/api/stream?display=1"
 TARGET = "https://raw.githubusercontent.com/halael/pixelpings/main/target.json"
@@ -33,6 +33,14 @@ HOT, HEAT_FADE = 0.5, 0.7    # nonstop: hot from this heat on; heat left after e
 OFFLINE = (errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ENETDOWN, errno.EHOSTDOWN, errno.EADDRNOTAVAIL)
 PINK, WHITE = (0xFF, 0x2E, 0x6E), (255, 255, 255)
 INK, PAPER = WHITE, PINK      # letters and background, swapped by --invert
+LIVE = True                  # --team: follow the site's live stream instead of downloading the board again and again
+LOOK = "plain"               # or one of LOOKS, for white on pink in one line
+LOOKS = {                    # pixel art: background from top to bottom, shadow, lower edge of the letters
+    "arcade": (((0xFF, 0x2E, 0x6E), (0xE0, 0x1F, 0x7C), (0xB0, 0x18, 0x8A)), (0x5C, 0x0A, 0x4E), (0xFF, 0xC4, 0xDC)),
+    "sunset": (((0xFF, 0x8A, 0x3D), (0xFF, 0x2E, 0x6E), (0x8A, 0x1C, 0x8C)), (0x4A, 0x0D, 0x52), (0xFF, 0xE3, 0xA8)),
+    "classic": (((0xFF, 0x2E, 0x6E), (0xFF, 0x2E, 0x6E)), (0xA8, 0x0F, 0x4A), (0xFF, 0xC4, 0xDC)),
+}
+BAYER = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))      # the classic dither pattern
 
 # 5x7 letters, copied from newline.gent's own blockfont.js
 FONT = {
@@ -89,7 +97,30 @@ def badge(size=2):
         # drop one row from the 4th and 7th dot row of each line, and one from the gap
         drop = {1 + 32 * n + k for n in (0, 1) for k in (12, 24)} | {29}
         img = [row for y, row in enumerate(img) if y not in drop]
-    return img
+    return dress(img, size) if LOOK in LOOKS and not STACKED and INK == WHITE else img
+
+
+def dress(img, size):
+    """Pixel art version of the badge: drop shadow, light lower edge, dithered background. Same size and place."""
+    cols, shadow, edge = LOOKS[LOOK]
+    h, w, out = len(img), len(img[0]), []
+
+    def ink(x, y):
+        return 0 <= x < w and 0 <= y < h and img[y][x] == INK
+
+    for y in range(h):
+        v = y / (h - 1) * (len(cols) - 1)
+        n = min(int(v), len(cols) - 2)
+        row = []
+        for x in range(w):
+            if ink(x, y):
+                row.append(edge if size > 2 and not ink(x, y + 1) else INK)
+            elif any(ink(x - k, y - k) for k in range(1, max(1, size // 2) + 1)):
+                row.append(shadow)
+            else:
+                row.append(cols[n + 1] if (v - n) * 16 > BAYER[y // 2 % 4][x // 2 % 4] + 0.5 else cols[n])
+        out.append(row)
+    return out
 
 
 def address(x, y, rgb):
@@ -233,9 +264,10 @@ def fetch_rows(cols, rows, partial=False):
 def repair_order(img):
     """Badge pixels as (x, y), most important first: letters, pink touching them, the rest."""
     h, w = len(img), len(img[0])
+    edge = LOOKS[LOOK][2] if LOOK in LOOKS else INK
 
     def rank(x, y):
-        if img[y][x] == INK:
+        if img[y][x] in (INK, edge):
             return 0
         near = any(img[yy][xx] == INK for yy in range(max(0, y - 1), min(h, y + 2))
                    for xx in range(max(0, x - 1), min(w, x + 2)))
@@ -627,6 +659,196 @@ def scroll_watch(sock, bx, by, rate, size, speed, moved=None):
         seen["stop"] = True
 
 
+class Follower:
+    """Follows the site's live stream: the whole board once, then only the changes.
+
+    `news` collects lists of (pixel number, rgb) for our own pixels. `heard` is when the last
+    frame came in, 0 while not connected. After a dropped connection it resumes where it was.
+    """
+
+    def __init__(self, want):
+        self.want, self.last = want, max(want)
+        self.news = collections.deque()
+        self.epoch, self.seq, self.heard, self.gap, self.quit = None, 0, 0.0, 1.0, False
+
+    def start(self):
+        threading.Thread(target=self.run, daemon=True).start()
+        return self
+
+    def run(self):
+        fails = 0
+        while not self.quit:
+            begun = time.monotonic()
+            try:
+                self.follow()
+            except Exception as e:                   # whatever it is: reconnect, the painter falls back meanwhile
+                if self.quit:
+                    return
+                fails = 1 if self.heard and time.monotonic() - begun > 60 else fails + 1
+                self.heard = 0.0
+                if fails > 2:                        # don't keep resuming from a point that doesn't work
+                    self.epoch = None
+                time.sleep(min(30, 2 ** fails) + random.random())
+
+    def follow(self):
+        url = STREAM + (f"&since={self.epoch}-{self.seq}" if self.epoch else "")
+        req = urllib.request.Request(url, headers={"User-Agent": "pixel-painter"})
+        with urllib.request.urlopen(req, timeout=20) as res:
+            def take(n):
+                d = res.read(n)
+                if len(d) != n:
+                    raise ConnectionError("stream ended")
+                return d
+
+            if take(4) != b"PPX1":
+                raise ValueError("unexpected stream format")
+            epoch = take(take(1)[0]).decode("ascii")
+            while not self.quit:
+                kind, seq, size = struct.unpack(">BQI", take(13))
+                if size > 32 << 20:
+                    raise ValueError("frame too big")
+                data = take(size)
+                if kind == 1:                        # the whole board as a PNG
+                    rows = []
+                    read_rows(io.BytesIO(b"PPX1\0" + struct.pack(">BQI", 1, seq, size) + data), W, self.last // W + 1, rows)
+                    self.news.append([(i, tuple(rows[i // W][i % W * 3:i % W * 3 + 3])) for i in self.want])
+                    self.epoch, self.seq = epoch, seq
+                elif kind in (2, 7):                 # changed pixels
+                    if epoch != self.epoch or seq != self.seq + 1:
+                        self.epoch = None
+                        raise ValueError("missed a change")
+                    self.news.append(self.changes(data))
+                    self.seq = seq
+                    if self.heard:
+                        self.gap += 0.2 * (min(8, time.monotonic() - self.heard) - self.gap)
+                elif kind in (3, 4):                 # every pixel changed: start over with a new picture
+                    self.epoch = None
+                    raise ValueError("board faded or was reset")
+                if self.epoch and kind in (1, 2, 7):
+                    self.heard = time.monotonic()
+
+    def changes(self, data):
+        """One frame: how many, the gaps between pixel numbers, then all reds, all greens, all blues."""
+        if data[0] > 1:
+            raise ValueError("unknown change format")
+        d = zlib.decompress(data[1:], -15) if data[0] else data[1:]
+        pos = shift = count = 0
+        while True:
+            b = d[pos]
+            pos += 1
+            count |= (b & 127) << shift
+            shift += 7
+            if b < 128:
+                break
+        reds, want, last = len(d) - 3 * count, self.want, self.last
+        if reds < pos:
+            raise ValueError("broken change frame")
+        out, idx, i, val, shift = [], -1, 0, 0, 0
+        for b in d[pos:reds]:
+            if b >= 128:
+                val |= (b & 127) << shift
+                shift += 7
+                continue
+            idx += (val | b << shift) + 1
+            val = shift = 0
+            if idx > last:
+                break
+            if idx in want:
+                out.append((idx, (d[reds + i], d[reds + count + i], d[reds + 2 * count + i])))
+            i += 1
+        return out
+
+
+def live_watch(sock, img, bx, by, rate, moved, nonstop=False):
+    """Hear about every change and repaint only what really broke, letters first.
+
+    With nonstop, spare speed is used while someone is painting over us: it goes to pixels that
+    keep getting hit, then to a pass over the whole badge. When it is calm, almost nothing is sent.
+    Returns True if `moved` said so, False if the live stream can't be followed.
+    """
+    groups = repair_order(img)
+    rank = {(by + y) * W + bx + x: n for n, g in enumerate(groups) for x, y in g}
+    goal = {i: img[i // W - by][i % W - bx] for i in rank}
+    addr = {i: address(i % W, i // W, c) for i, c in goal.items()}
+    everything = list(goal)
+    random.shuffle(everything)
+    queues = [collections.deque(i for i in everything if rank[i] == n) for n in range(3)]
+    bad, due, waiting, hits = set(goal), {}, collections.deque(), {}
+    hot, hot_at, next_hot, at, busy = [], 0, 0.0, 0, 0.0
+    credit = 0.0
+    start = last = shown = connected = time.monotonic()
+    sent, tty, board = 0, sys.stdout.isatty(), Follower(goal).start()
+    try:
+        while True:
+            if moved():
+                return True
+            now = time.monotonic()
+            if board.heard and now - board.heard < 45:
+                connected = now
+            elif now - connected > (60 if board.epoch is None else 30):
+                return False
+            while board.news:
+                broke = 0
+                for i, c in board.news.popleft():
+                    if c == goal[i]:
+                        bad.discard(i)
+                        due.pop(i, None)
+                    elif i not in bad:
+                        bad.add(i)
+                        broke += 1
+                        queues[rank[i]].append(i)
+                        n, t = hits.get(i, (0.0, now))
+                        hits[i] = (n * 0.5 ** ((now - t) / 6) + 1, now)
+                if broke > len(goal) * 0.002:
+                    busy = now + 8 + 2 * board.gap
+            while waiting and waiting[0][0] <= now:  # painted, but it never showed up: the ping got lost
+                t, i = waiting.popleft()
+                if due.get(i) == t:
+                    del due[i]
+                    if i in bad:
+                        queues[rank[i]].append(i)
+            credit = min(credit + (now - last) * rate, max(1, rate * 0.1))
+            last, room, batch = now, int(credit), []
+            spare = nonstop and now < busy
+            for q in queues:
+                while q and len(batch) < room - (room // 4 if spare else 0):
+                    i = q.popleft()
+                    if i in bad and i not in due:
+                        due[i] = now + max(1.5, 1.5 * board.gap)
+                        waiting.append((due[i], i))
+                        batch.append(i)
+            if spare:
+                if now >= next_hot:
+                    next_hot = now + 1
+                    heat = {i: n * 0.5 ** ((now - t) / 6) for i, (n, t) in hits.items()}
+                    hits = {i: v for i, v in hits.items() if heat[i] > 0.1}
+                    hot = [i for i in hits if heat[i] >= 1.3]
+                    random.shuffle(hot)
+                    hot.sort(key=rank.get)
+                    hot, hot_at = hot[:rate // 2], 0
+                for _ in range(min((room - len(batch)) * 3 // 4, len(hot))):
+                    batch.append(hot[hot_at % len(hot)])
+                    hot_at += 1
+                while len(batch) < room:
+                    batch.append(everything[at])
+                    at = (at + 1) % len(everything)
+            if batch:
+                paint(sock, [addr[i] for i in batch], rate * 2)
+                credit -= len(batch)
+                sent += len(batch)
+            if now - shown >= 10:
+                what = (f"live | {sent / (now - shown):.0f} pings/s" if board.heard else "waiting for the live board")
+                line = (f"{time.strftime('%H:%M:%S')}  {1 - len(bad) / len(goal):6.1%} intact | "
+                        f"letters broken {sum(rank[i] == 0 for i in bad)} | {what}")
+                if tty:
+                    line = line[:shutil.get_terminal_size().columns - 1]
+                print(("\r\033[K" if tty else "") + line, end="" if tty else "\n", flush=True)
+                shown, sent = now, 0
+            time.sleep(max(0.0, 0.02 - (time.monotonic() - now)))
+    finally:
+        board.quit = True
+
+
 def read_target(url=TARGET):
     """Fetch and check the shared target. Only a place and a look can be set, nothing else."""
     req = urllib.request.Request(f"{url}?{int(time.time())}", headers={"User-Agent": "newline-painter"})
@@ -636,7 +858,9 @@ def read_target(url=TARGET):
         raise ValueError("target is not an object")
     out = {"active": t.get("active", True), "stack": t.get("stack", False), "tight": t.get("tight", False),
            "x": t.get("x"), "y": t.get("y"), "size": t.get("size"), "ground": t.get("ground", "pink"),
-           "scroll": t.get("scroll", 0)}
+           "scroll": t.get("scroll", 0), "look": t.get("look", "plain")}
+    if not isinstance(out["look"], str) or out["look"] not in LOOKS:
+        out["look"] = "plain"                        # also for looks a newer version may have
     if type(out["scroll"]) not in (int, float) or not 0 <= out["scroll"] <= 20:
         raise ValueError("scroll must be a number of dots per second, 0 to 20")
     if out["stack"] == 3 and type(out["stack"]) is int:
@@ -652,15 +876,19 @@ def read_target(url=TARGET):
     return out
 
 
-def set_look(stack, tight, ground):
-    global STACKED, TIGHT, INK, PAPER
-    STACKED, TIGHT = stack, tight
+def set_look(stack, tight, ground, look="plain"):
+    global STACKED, TIGHT, INK, PAPER, LOOK
+    STACKED, TIGHT, LOOK = stack, tight, look
     INK, PAPER = {"pink": (WHITE, PINK), "white": (PINK, WHITE), "black": (PINK, (0, 0, 0))}[ground]
 
 
 def team(sock, rate, nonstop=False):
     """Paint the shared target and follow it whenever it changes."""
-    state = {"target": None, "next": 0}
+    state = {"target": None, "next": 0, "live_again": 0}
+
+    def refresh_or_live():
+        """Also stop the ordinary watching now and then, to try the live stream again."""
+        return refresh() or LIVE and time.monotonic() >= state["live_again"]
 
     def refresh():
         """True if the target changed. Keeps the old one if the new one can't be read."""
@@ -669,14 +897,14 @@ def team(sock, rate, nonstop=False):
         state["next"] = time.monotonic() + random.uniform(60, 120)
         try:
             new = read_target()
-            set_look(new["stack"], new["tight"], new["ground"])
+            set_look(new["stack"], new["tight"], new["ground"], new["look"])
             img = badge(new["size"])
             if not (0 <= new["x"] <= W - len(img[0]) and 0 <= new["y"] <= H - len(img)):
                 raise ValueError("target is outside the board")
         except (OSError, ValueError, http.client.HTTPException) as e:
             old = state["target"]
             if old:
-                set_look(old["stack"], old["tight"], old["ground"])
+                set_look(old["stack"], old["tight"], old["ground"], old["look"])
             print(f"\nCan't read the shared target ({e}). "
                   + ("Staying where we are." if old else "Trying again in a minute."), flush=True)
             return False
@@ -696,8 +924,13 @@ def team(sock, rate, nonstop=False):
         print(f"\nTeam target: {len(img[0])}x{len(img)} at {t['x']},{t['y']}. Ctrl+C stops.", flush=True)
         if t["scroll"] and t["stack"] is False:
             scroll_watch(sock, t["x"], t["y"], rate, t["size"], t["scroll"], moved=refresh)
-        else:
-            watch(sock, img, t["x"], t["y"], rate, t["size"], moved=refresh, nonstop=nonstop)
+            continue
+        if LIVE and time.monotonic() >= state["live_again"]:
+            if live_watch(sock, img, t["x"], t["y"], rate, refresh, nonstop):
+                continue
+            state["live_again"] = time.monotonic() + random.uniform(600, 900)
+            print("\nCan't follow the live stream here. Checking the board the old way for a while.", flush=True)
+        watch(sock, img, t["x"], t["y"], rate, t["size"], moved=refresh_or_live, nonstop=nonstop)
 
 
 def main():
@@ -713,6 +946,8 @@ def main():
                    help="with --team or --loop: never sleep, keep repainting the whole badge (servers and VMs only)")
     p.add_argument("--scroll", type=float, default=0, metavar="SPEED",
                    help="scroll the text like a banner, SPEED dots per second (one line only)")
+    p.add_argument("--look", default="plain", choices=["plain", *LOOKS],
+                   help="pixel art look on your own (the team's look is in target.json)")
     p.add_argument("--stack", action="store_true", help="two lines: NEWLINE over .GENT")
     p.add_argument("--three", action="store_true", help="three lines: NEW over LINE over .GENT")
     p.add_argument("--tight", action="store_true", help="with --stack --size 4: 168x57 instead of 168x62")
@@ -736,7 +971,7 @@ def main():
                 "(the team scrolls when target.json says so)")
     if a.scroll and a.send and not a.loop:
         p.error("--scroll needs --loop")
-    set_look(3 if a.three else a.stack, a.tight, "black" if a.black else "white" if a.invert else "pink")
+    set_look(3 if a.three else a.stack, a.tight, "black" if a.black else "white" if a.invert else "pink", a.look)
     img = badge(a.size)
     w, h = len(img[0]), len(img)
     if not (0 <= a.x <= W - w and 0 <= a.y <= H - h):

@@ -6,5 +6,6 @@
   "stack": false,
   "tight": false,
   "ground": "pink",
-  "scroll": 0
+  "scroll": 0,
+  "look": "arcade"
 }
