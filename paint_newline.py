@@ -12,13 +12,14 @@ One IPv6 ping paints one pixel.
   python3 paint_newline.py --snapshot board.png
                                             save a picture of the live board (sends nothing)
   python3 paint_newline.py --suggest        list calm, noisy spots (sends nothing)
-  python3 paint_newline.py --team --rate 10000 --nonstop
-                                            on a server or VM: never sleep, keep repainting
+  python3 paint_newline.py --team --rate 300 --daily-mb 2000
+                                            on a cloud VM: cap estimated painting traffic
   python3 paint_newline.py --scroll 2 --size 3
                                             preview a scrolling banner (add --send --loop to paint it)
   options: --x 1416 --y 353 --size 2 --rate 300 --stack
 """
-import argparse, collections, errno, http.client, io, json, random, shutil, socket, struct, sys, threading, time, urllib.request, zlib
+import argparse, collections, errno, fcntl, http.client, io, json, os, random, shutil, socket, struct, sys, tempfile, threading, time, urllib.request, zlib
+from pathlib import Path
 
 STREAM = "https://pixelpings.ffmuc.net/api/stream?display=1"
 TARGET = "https://raw.githubusercontent.com/halael/pixelpings/main/target.json"
@@ -28,9 +29,7 @@ MAX_RATE = 48000            # the site's limit per /64, from /api/config
 TIGHT = False                # stacked size 4 squeezed to 168x57
 LETTERS_ONLY = False         # leave the background alone
 STACKED = False              # True: NEWLINE over .GENT, 3: NEW over LINE over .GENT
-SLICES = 8                   # nonstop: the cool part of the badge is spread over this many rounds
 HOT, HEAT_FADE = 0.5, 0.7    # nonstop: hot from this heat on; heat left after each check
-OFFLINE = (errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ENETDOWN, errno.EHOSTDOWN, errno.EADDRNOTAVAIL)
 PINK, WHITE = (0xFF, 0x2E, 0x6E), (255, 255, 255)
 INK, PAPER = WHITE, PINK      # letters and background, swapped by --invert
 LIVE = True                  # --team: follow the site's live stream instead of downloading the board again and again
@@ -194,26 +193,112 @@ def open_socket():
         return socket.socket(socket.AF_INET6, socket.SOCK_RAW, socket.IPPROTO_ICMPV6)
 
 
+# 48 IPv6 + ICMPv6 bytes for our 8-byte packet, plus 16 bytes of accounting margin.
+# This is a conservative estimate of painter traffic, not a cloud provider meter.
+ACCOUNTED_PACKET_BYTES = 64
+BUDGET_BLOCK = 1024
+BOARD_MAX_AGE = 45
+
+
+class BudgetExhausted(Exception):
+    """No more estimated painting traffic for this UTC day."""
+
+
+class BudgetStateError(RuntimeError):
+    """The budget cannot be safely read or saved; do not send packets."""
+
+
+class DailyBudget:
+    """Reserve packet allowance on disk in blocks, before sending any packets.
+
+    A crash or restart may waste a reserved block, but cannot reset the daily allowance.
+    Processes using the same state file and limit share it via a separate advisory lock.
+    """
+
+    def __init__(self, daily_mb, path=None):
+        self.limit = daily_mb * 1_000_000 // ACCOUNTED_PACKET_BYTES
+        self.path = Path(path) if path is not None else Path.home() / ".local/state/pixelpings/traffic.json"
+        self.day, self.remaining = None, 0
+
+    def charge(self):
+        day = int(time.time() // 86400)
+        if self.day != day:
+            self.day, self.remaining = day, 0
+        if not self.remaining:
+            self.remaining = self.reserve(day)
+        self.remaining -= 1
+
+    def reserve(self, day):
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.with_suffix(".lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                try:
+                    state = json.loads(self.path.read_text())
+                except FileNotFoundError:
+                    state = {"utc_day": day, "reserved_packets": 0}
+                if (not isinstance(state, dict) or type(state.get("utc_day")) is not int
+                        or type(state.get("reserved_packets")) is not int
+                        or state["reserved_packets"] < 0 or state["utc_day"] > day):
+                    raise ValueError("invalid or future-dated budget state")
+                used = state["reserved_packets"] if state["utc_day"] == day else 0
+                count = min(BUDGET_BLOCK, self.limit - used)
+                if count <= 0:
+                    raise BudgetExhausted
+                temp = None
+                try:
+                    with tempfile.NamedTemporaryFile(mode="w", dir=self.path.parent, delete=False) as out:
+                        temp = Path(out.name)
+                        json.dump({"utc_day": day, "reserved_packets": used + count}, out)
+                        out.flush()
+                        os.fsync(out.fileno())
+                    os.replace(temp, self.path)
+                    # Ensure the reservation also survives an abrupt machine restart.
+                    fd = os.open(self.path.parent, os.O_RDONLY)
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                finally:
+                    if temp is not None:
+                        temp.unlink(missing_ok=True)
+                return count
+        except (OSError, ValueError) as e:
+            raise BudgetStateError(f"Cannot safely update traffic budget ({self.path}): {e}") from e
+
+
+class BudgetedSocket:
+    """Charge each attempted send; failed attempts count conservatively too."""
+
+    def __init__(self, sock, budget):
+        self.sock, self.budget = sock, budget
+
+    def sendto(self, packet, destination):
+        self.budget.charge()
+        return self.sock.sendto(packet, destination)
+
+
+def fresh_board(heard, now):
+    return bool(heard and 0 <= now - heard < BOARD_MAX_AGE)
+
+
 def paint(sock, targets, rate):
     """Send one echo request per pixel. The kernel fills in the ICMPv6 checksum."""
     random.shuffle(targets)                          # lost pings show as specks, not missing rows
-    start, down = time.monotonic(), False
+    start = time.monotonic()
     for i, addr in enumerate(targets):
         packet = struct.pack("!BBHHH", 128, 0, 0, 0x4E4C, i & 0xFFFF)
+        retry_until = time.monotonic() + 1
         while True:
             try:
                 sock.sendto(packet, (addr, 0, 0, 0))
                 break
             except OSError as e:
-                if e.errno in (errno.ENOBUFS, errno.EAGAIN):
-                    time.sleep(0.002)                # send queue full, try again
-                elif e.errno in OFFLINE:             # Wi-Fi dropped or the Mac just woke up
-                    if not down:
-                        print("\nNetwork is down, waiting for it to come back ...", flush=True)
-                        down = True
-                    time.sleep(2)
-                    start = time.monotonic() - i / rate      # no catch-up burst afterwards
+                if e.errno in (errno.ENOBUFS, errno.EAGAIN) and time.monotonic() < retry_until:
+                    time.sleep(0.002)                # briefly retry a busy send queue
                 else:
+                    # Do not keep an old batch indefinitely during a network outage.
+                    # The watching modes restart with fresh canvas/target data.
                     raise
         ahead = start + (i + 1) / rate - time.monotonic()
         if ahead > 0.002:
@@ -456,9 +541,8 @@ def watch(sock, img, bx, by, rate, size=2, max_size=0, grow_after=180, moved=Non
     With max_size, grow one size after `grow_after` calm seconds if there is free noise
     around the badge, and go back if the bigger badge can't hold.
     With moved, a function, return as soon as it says True.
-    With nonstop, never sleep: between checks, keep repainting at `rate`. Pixels that keep
-    getting painted over are "hot" and go into every round; the rest of the badge is spread
-    over `SLICES` rounds, so it is still all repainted every second or two.
+    Snapshot fallback always repairs only observed damage. It pauses on failed reads,
+    including in nonstop mode.
     """
     h, w = len(img), len(img[0])
     history, good_since, older, no_grow_until, penalty = [], None, None, 0, 600
@@ -471,33 +555,6 @@ def watch(sock, img, bx, by, rate, size=2, max_size=0, grow_after=180, moved=Non
     broken_before, last_check, low_since, last_tip = None, None, None, -1e9
     tty = sys.stdout.isatty()
 
-    heat = {}                                        # nonstop: (x, y) -> how often it was broken lately
-
-    def warm(broken_now):
-        """nonstop: after a check, cool every pixel down and heat up the broken ones."""
-        for p in list(heat):
-            heat[p] *= HEAT_FADE
-            if heat[p] < 0.05:
-                del heat[p]
-        for p in broken_now:
-            heat[p] = heat.get(p, 0) + 1
-
-    def keep_painting(seconds):
-        """nonstop: for `seconds`, paint rounds of all hot pixels plus a slice of the rest."""
-        addr = {(x, y): address(bx + x, by + y, img[y][x]) for g in groups for x, y in g}
-        letters = set(groups[0])
-        hot = sorted((p for p, v in heat.items() if v >= HOT and p in addr),
-                     key=lambda p: (p not in letters, -heat[p]))[:max(1, rate // 4)]
-        hot_set = set(hot)
-        rest = [a for p, a in addr.items() if p not in hot_set]
-        random.shuffle(rest)
-        hot = [addr[p] for p in hot]
-        end, k = time.monotonic() + seconds, 0
-        while time.monotonic() < end:
-            paint(sock, hot + rest[k::SLICES], rate)
-            k = (k + 1) % SLICES
-        return len(hot)
-
     while True:
         if moved and moved():
             return
@@ -507,13 +564,8 @@ def watch(sock, img, bx, by, rate, size=2, max_size=0, grow_after=180, moved=Non
             fails = 0
         except (OSError, ValueError, zlib.error, http.client.HTTPException) as e:
             fails += 1
-            delay = min(60, 5 * 2 ** (fails - 1))
-            if nonstop:
-                print(f"\nCan't read the canvas ({e}). Painting blind, next check in {delay}s.", flush=True)
-                keep_painting(delay)
-                continue
-            print(f"\nCan't read the canvas ({e}). Painting one pass blind, next check in {delay}s.", flush=True)
-            paint(sock, [address(bx + x, by + y, img[y][x]) for g in groups for x, y in g], rate)
+            delay = min(60, 5 * 2 ** min(fails - 1, 4))
+            print(f"\nCan't read the canvas ({e}). Painting paused; next check in {delay}s.", flush=True)
             time.sleep(delay)
             continue
 
@@ -524,16 +576,12 @@ def watch(sock, img, bx, by, rate, size=2, max_size=0, grow_after=180, moved=Non
         intact = 1 - len(flat) / total
         fixed = len(broken_before - flat) / (now - last_check) if broken_before is not None else 0
         broken_before, last_check = flat, now
-        if nonstop:
-            warm(flat)
 
         settled = settled or intact >= 0.7 or now - begun > 300
         low_since = None if intact >= 0.7 or not settled else (low_since or now)
         calm = intact >= 0.99
-        pause = fast if nonstop else min(slow, pause * 2) if calm else fast
-        hot_now = sum(v >= HOT for v in heat.values())
-        doing = ("nonstop at %d/s, %d hot" % (rate, hot_now) if nonstop
-                 else "calm, next check in %ds" % pause if calm else "repairing at %d/s" % rate)
+        pause = min(slow, pause * 2) if calm else fast
+        doing = "calm, next check in %ds" % pause if calm else "repairing at %d/s" % rate
         line = (f"{time.strftime('%H:%M:%S')}  {intact:6.1%} intact | letters broken {len(broken[0])} | "
                 f"repaired {fixed:.0f}/s | {doing}")
         if tty:                                      # a wrapped line can't be overwritten in place
@@ -554,7 +602,6 @@ def watch(sock, img, bx, by, rate, size=2, max_size=0, grow_after=180, moved=Non
                 print(f"\nGROWING to size {size} ({len(img[0])}x{len(img)}) at {bx},{by}", flush=True)
                 h, w, total, groups = len(img), len(img[0]), len(img) * len(img[0]), repair_order(img)
                 broken_before, low_since, good_since, pause = None, None, None, fast
-                heat.clear()
                 grown_at = now
                 continue
             print(f"\nHealthy, but no free noise around it for size {size + 1}. Trying again later.", flush=True)
@@ -568,20 +615,19 @@ def watch(sock, img, bx, by, rate, size=2, max_size=0, grow_after=180, moved=Non
             h, w, total, groups = len(img), len(img[0]), len(img) * len(img[0]), repair_order(img)
             broken_before, low_since, good_since, pause = None, None, None, fast
             no_grow_until, penalty = now + penalty, min(7200, penalty * 2)
-            heat.clear()
             continue
 
-        if nonstop:                                  # hot pixels every round, the rest in slices
-            keep_painting(pause)
-            continue
-
-        # Pings get lost on Wi-Fi, so repeat the broken pixels for a while, letters first.
-        start, sent = time.monotonic(), 0
-        for _ in range(8):
-            for g in broken:
-                if g and (not sent or time.monotonic() - start < fast):
-                    paint(sock, [address(bx + x, by + y, img[y][x]) for x, y in g], rate)
-                    sent += len(g)
+        # Repair a bounded set of observed damage, then re-read the canvas.
+        # Avoid retrying a stale full batch or repainting pixels that were already correct.
+        start, room = time.monotonic(), max(1, int(rate * fast))
+        for g in broken:
+            if room <= 0:
+                break
+            random.shuffle(g)
+            batch = g[:room]
+            if batch:
+                paint(sock, [address(bx + x, by + y, img[y][x]) for x, y in batch], rate)
+                room -= len(batch)
         time.sleep(max(1, pause - (time.monotonic() - start)))
 
         if low_since and not history and not moved and time.monotonic() - low_since > 30 and time.monotonic() - last_tip > 300:
@@ -646,25 +692,37 @@ def scroll_watch(sock, bx, by, rate, size, speed, moved=None):
     every = [(x, y) for y in range(h) for x in range(w)]
     random.shuffle(every)
     fast = random.uniform(8, 14) if moved else 5
-    seen = {"rows": None, "t": 0, "error": None, "stop": False}
+    seen = {"rows": None, "t": 0, "heard": 0, "error": None, "stop": False}
 
     def checker():                                   # downloads the board in the background
         while not seen["stop"]:
             t = time.time()
             try:
-                seen["rows"], seen["t"], seen["error"] = fetch_rows(min(W, bx + w), min(H, by + h)), t, None
+                rows = fetch_rows(min(W, bx + w), min(H, by + h))
+                seen.update(rows=rows, t=t, heard=time.monotonic(), error=None)
             except (OSError, ValueError, zlib.error, http.client.HTTPException) as e:
-                seen["error"] = e
+                seen.update(error=e, heard=0)
             time.sleep(fast)
 
     threading.Thread(target=checker, daemon=True).start()
     heat, handled, tty = {}, 0, sys.stdout.isatty()
     last, pending, pos = None, [], 0
+    paused = False
     chunk = max(1, int(rate * 0.05))                 # about 50 ms of pings at a time
     try:
         while True:
             if moved and moved():
                 return
+            if not fresh_board(seen["heard"], time.monotonic()):
+                if not paused:
+                    print(f"\nCanvas unavailable ({seen['error'] or 'waiting for a fresh snapshot'}). Painting paused.", flush=True)
+                    paused = True
+                last, pending = None, []
+                time.sleep(0.25)
+                continue
+            if paused:
+                print("\nFresh canvas received; resuming scroll.", flush=True)
+                paused = False
             if seen["t"] != handled and seen["rows"] is not None:
                 handled, rows = seen["t"], seen["rows"]
                 # the snapshot is a moment old: a pixel is fine if it matches any frame around then
@@ -683,9 +741,6 @@ def scroll_watch(sock, bx, by, rate, size, speed, moved=None):
                 if tty:
                     line = line[:shutil.get_terminal_size().columns - 1]
                 print(("\r\033[K" if tty else "") + line, end="" if tty else "\n", flush=True)
-            elif seen["error"] is not None:
-                print(f"\nCan't read the canvas ({seen['error']}). Painting on.", flush=True)
-                seen["error"] = None
 
             o = now_frame()
             cur = frame(o)
@@ -702,7 +757,8 @@ def scroll_watch(sock, bx, by, rate, size, speed, moved=None):
                 piece = every[pos:pos + chunk - len(take)]
                 take += piece
                 pos = (pos + len(piece)) % len(every)
-            paint(sock, [address(bx + x, by + y, cur[y][x]) for x, y in take], rate)
+            if fresh_board(seen["heard"], time.monotonic()):
+                paint(sock, [address(bx + x, by + y, cur[y][x]) for x, y in take], rate)
     finally:
         seen["stop"] = True
 
@@ -826,15 +882,26 @@ def live_watch(sock, img, bx, by, rate, moved, nonstop=False):
     credit = 0.0
     start = last = shown = connected = time.monotonic()
     sent, tty, board = 0, sys.stdout.isatty(), Follower(goal).start()
+    paused = False
     try:
         while True:
             if moved():
                 return True
             now = time.monotonic()
-            if board.heard and now - board.heard < 45:
+            if fresh_board(board.heard, now):
                 connected = now
-            elif now - connected > (60 if board.epoch is None else 30):
-                return False
+                if paused:
+                    print("\nFresh live canvas received; resuming.", flush=True)
+                    paused = False
+            else:
+                if not paused:
+                    print("\nWaiting for a fresh live canvas; painting paused.", flush=True)
+                    paused = True
+                if now - connected > (60 if board.epoch is None else 30):
+                    return False
+                credit, last = 0.0, now
+                time.sleep(0.1)
+                continue
             while board.news:
                 broke = 0
                 for i, c in board.news.popleft():
@@ -880,7 +947,7 @@ def live_watch(sock, img, bx, by, rate, moved, nonstop=False):
                 while len(batch) < room:
                     batch.append(everything[at])
                     at = (at + 1) % len(everything)
-            if batch:
+            if batch and fresh_board(board.heard, time.monotonic()):
                 paint(sock, [addr[i] for i in batch], rate * 2)
                 credit -= len(batch)
                 sent += len(batch)
@@ -939,7 +1006,7 @@ def team(sock, rate, nonstop=False):
         return refresh() or LIVE and time.monotonic() >= state["live_again"]
 
     def refresh():
-        """True if the target changed. Keeps the old one if the new one can't be read."""
+        """True if the target changed or is no longer safe to use."""
         if time.monotonic() < state["next"]:
             return False
         state["next"] = time.monotonic() + random.uniform(60, 120)
@@ -951,11 +1018,9 @@ def team(sock, rate, nonstop=False):
                 raise ValueError("target is outside the board")
         except (OSError, ValueError, http.client.HTTPException) as e:
             old = state["target"]
-            if old:
-                set_look(old["stack"], old["tight"], old["ground"], old["look"])
-            print(f"\nCan't read the shared target ({e}). "
-                  + ("Staying where we are." if old else "Trying again in a minute."), flush=True)
-            return False
+            state["target"] = None
+            print(f"\nCan't read the shared target ({e}). Painting paused until it can be read.", flush=True)
+            return old is not None
         changed = new != state["target"]
         state["target"] = new
         return changed
@@ -991,11 +1056,13 @@ def main():
     p.add_argument("--x", type=int, default=1416, help="left edge")
     p.add_argument("--y", type=int, default=353, help="top edge")
     p.add_argument("--rate", type=int, default=300, help="pings per second (site limit 48000)")
+    p.add_argument("--daily-mb", type=int, default=0, metavar="MB",
+                   help="estimated painter traffic cap per UTC day (decimal MB, 0 disables)")
     p.add_argument("--size", type=int, default=2, choices=range(1, 9), help="pixels per letter dot")
     p.add_argument("--send", action="store_true", help="really paint")
     p.add_argument("--loop", action="store_true", help="watch and repair until Ctrl+C")
     p.add_argument("--nonstop", action="store_true",
-                   help="with --team or --loop: never sleep, keep repainting the whole badge (servers and VMs only)")
+                   help="use spare live-stream capacity during active damage (servers and VMs only)")
     p.add_argument("--scroll", type=float, default=0, metavar="SPEED",
                    help="scroll the text like a banner, SPEED dots per second (one line only)")
     p.add_argument("--look", default="plain", choices=["plain", *LOOKS],
@@ -1030,6 +1097,8 @@ def main():
         p.error(f"the badge is {w}x{h}: x must be 0-{W - w} and y 0-{H - h}")
     if not 1 <= a.rate <= MAX_RATE:
         p.error(f"rate must be 1-{MAX_RATE}")
+    if a.daily_mb < 0:
+        p.error("--daily-mb must be non-negative")
     targets = [address(a.x + x, a.y + y, px) for y, row in enumerate(img) for x, px in enumerate(row)]
 
     if a.snapshot:
@@ -1067,20 +1136,49 @@ def main():
         print(f"First pixel would be: {targets[0]}")
         return
 
-    sock = open_socket()
     try:
-        if a.team:
-            team(sock, a.rate, a.nonstop)
-        elif a.scroll:
-            print(f"Scrolling {w}x{h} at {a.x},{a.y}, {a.scroll:g} dots/s. Ctrl+C stops.", flush=True)
-            scroll_watch(sock, a.x, a.y, a.rate, a.size, a.scroll)
-        elif a.loop:
-            print(f"Watching {w}x{h} at {a.x},{a.y}. Ctrl+C stops.", flush=True)
-            watch(sock, img, a.x, a.y, a.rate, a.size, a.max_size if a.grow else 0, nonstop=a.nonstop)
-        else:
-            print(f"Painted {len(targets)} pixels at {a.x},{a.y} in {paint(sock, targets, a.rate):.1f}s")
+        raw = open_socket()
+    except PermissionError:
+        raise SystemExit("Cannot create ICMPv6 socket. On Linux, check net.ipv4.ping_group_range "
+                         "against your user group (id -g). Do not run the auto-updater as root.")
+    try:
+        budget = DailyBudget(a.daily_mb) if a.daily_mb else None
+        sock = BudgetedSocket(raw, budget) if budget else raw
+        if budget:
+            print(f"Daily traffic allowance: {a.daily_mb} MB estimated paint traffic "
+                  f"(UTC; state: {budget.path})", flush=True)
+        while True:
+            try:
+                if a.team:
+                    team(sock, a.rate, a.nonstop)
+                elif a.scroll:
+                    print(f"Scrolling {w}x{h} at {a.x},{a.y}, {a.scroll:g} dots/s. Ctrl+C stops.", flush=True)
+                    scroll_watch(sock, a.x, a.y, a.rate, a.size, a.scroll)
+                elif a.loop:
+                    print(f"Watching {w}x{h} at {a.x},{a.y}. Ctrl+C stops.", flush=True)
+                    watch(sock, img, a.x, a.y, a.rate, a.size, a.max_size if a.grow else 0, nonstop=a.nonstop)
+                else:
+                    print(f"Painted {len(targets)} pixels at {a.x},{a.y} in {paint(sock, targets, a.rate):.1f}s")
+                break
+            except BudgetExhausted:
+                print("\nDaily estimated painting traffic limit reached. Sending paused until midnight UTC.", flush=True)
+                if not (a.team or a.loop):
+                    raise SystemExit(75)
+                day = int(time.time() // 86400)
+                while int(time.time() // 86400) == day:
+                    time.sleep(min(60, max(0.1, (day + 1) * 86400 - time.time())))
+                print("New UTC day; starting with a fresh canvas and allowance.", flush=True)
+            except OSError as e:
+                if not (a.team or a.loop):
+                    raise SystemExit(f"Painting stopped: {e}")
+                print(f"\nNetwork/send error ({e}). Painting paused; retrying with fresh data in 5s.", flush=True)
+                time.sleep(5)
+    except BudgetStateError as e:
+        raise SystemExit(str(e))
     except KeyboardInterrupt:
         print("\nStopped.")
+    finally:
+        raw.close()
 
 
 if __name__ == "__main__":
