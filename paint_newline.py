@@ -14,6 +14,8 @@ One IPv6 ping paints one pixel.
   python3 paint_newline.py --suggest        list calm, noisy spots (sends nothing)
   python3 paint_newline.py --team --rate 10000 --nonstop
                                             on a server or VM: never sleep, keep repainting
+  python3 paint_newline.py --scroll 2 --size 3
+                                            preview a scrolling banner (add --send --loop to paint it)
   options: --x 1416 --y 353 --size 2 --rate 300 --stack
 """
 import argparse, errno, http.client, json, random, shutil, socket, struct, sys, time, urllib.request, zlib
@@ -512,6 +514,119 @@ def watch(sock, img, bx, by, rate, size=2, max_size=0, grow_after=180, moved=Non
             broken_before = None
 
 
+SCROLL_TEXT, SCROLL_GAP = "NEWLINE.GENT", 6   # the banner loops through this text, then this many blank dots
+
+
+def scroll_period():
+    """Number of frames, one dot each, before the banner repeats."""
+    return 6 * len(SCROLL_TEXT) + SCROLL_GAP
+
+
+def scroll_frame(o, size):
+    """The one-line badge with the text moved `o` dots to the left, as rows of (r, g, b)."""
+    p = scroll_period()
+    dots = [[False] * p for _ in range(7)]           # the text as one long strip of dots
+    for n, ch in enumerate(SCROLL_TEXT):
+        for r, row in enumerate(FONT[ch].split()):
+            for c, v in enumerate(row):
+                dots[r][6 * n + c] = v == "#"
+    w, h = (6 * len(SCROLL_TEXT) - 1) * size + 4, 7 * size + 2
+    img = [[PAPER] * w for _ in range(h)]
+    for y in range(1, 1 + 7 * size):
+        line = dots[(y - 1) // size]
+        for x in range(2, w - 2):
+            if line[((x - 2) // size + o) % p]:
+                img[y][x] = INK
+    return img
+
+
+def scroll_watch(sock, bx, by, rate, size, speed, moved=None):
+    """Paint a banner that scrolls `speed` dots per second, until `moved` says True.
+
+    Every copy works out the frame from the clock, so the whole team paints the same one.
+    It paints in short chunks: first what changed since the last frame, then pixels that
+    were found broken, then a rolling pass over the whole frame. The board is checked in
+    the background, so the animation never waits for a download.
+    """
+    import threading
+    p = scroll_period()
+    frames = {}
+
+    def frame(o):
+        o %= p
+        if o not in frames:
+            frames[o] = scroll_frame(o, size)
+        return frames[o]
+
+    def now_frame(t=None):
+        return int((time.time() if t is None else t) * speed) % p
+
+    img = frame(0)
+    h, w = len(img), len(img[0])
+    every = [(x, y) for y in range(h) for x in range(w)]
+    random.shuffle(every)
+    fast = random.uniform(8, 14) if moved else 5
+    seen = {"rows": None, "t": 0, "error": None, "stop": False}
+
+    def checker():                                   # downloads the board in the background
+        while not seen["stop"]:
+            t = time.time()
+            try:
+                seen["rows"], seen["t"], seen["error"] = fetch_rows(min(W, bx + w), min(H, by + h)), t, None
+            except (OSError, ValueError, zlib.error, http.client.HTTPException) as e:
+                seen["error"] = e
+            time.sleep(fast)
+
+    threading.Thread(target=checker, daemon=True).start()
+    heat, handled, tty = {}, 0, sys.stdout.isatty()
+    last, pending, pos = None, [], 0
+    chunk = max(1, int(rate * 0.05))                 # about 50 ms of pings at a time
+    try:
+        while True:
+            if moved and moved():
+                return
+            if seen["t"] != handled and seen["rows"] is not None:
+                handled, rows = seen["t"], seen["rows"]
+                # the snapshot is a moment old: a pixel is fine if it matches any frame around then
+                ok = [frame(now_frame(handled + d)) for d in (-3, -2, -1, 0, 1)]
+                broken = {(x, y) for y in range(h) for x in range(w)
+                          if all(tuple(rows[by + y][(bx + x) * 3:(bx + x) * 3 + 3]) != f[y][x] for f in ok)}
+                for q in list(heat):
+                    heat[q] *= HEAT_FADE
+                    if heat[q] < 0.05:
+                        del heat[q]
+                for q in broken:
+                    heat[q] = heat.get(q, 0) + 1
+                hot_now = sum(v >= HOT for v in heat.values())
+                line = (f"{time.strftime('%H:%M:%S')}  {1 - len(broken) / (w * h):6.1%} intact | "
+                        f"scrolling {speed} dots/s | {rate}/s, {hot_now} hot")
+                if tty:
+                    line = line[:shutil.get_terminal_size().columns - 1]
+                print(("\r\033[K" if tty else "") + line, end="" if tty else "\n", flush=True)
+            elif seen["error"] is not None:
+                print(f"\nCan't read the canvas ({seen['error']}). Painting on.", flush=True)
+                seen["error"] = None
+
+            o = now_frame()
+            cur = frame(o)
+            if o != last:                            # a new frame: its changes go first
+                old = frame(last) if last is not None else None
+                pending = [(x, y) for x, y in every if old is None or old[y][x] != cur[y][x]]
+                last = o
+            take = pending[:chunk]
+            del pending[:chunk]
+            if len(take) < chunk:
+                hot = [q for q, v in heat.items() if v >= HOT]
+                take += random.sample(hot, min(len(hot), (chunk - len(take)) // 2))
+            while len(take) < chunk:                 # top up with a rolling pass over everything
+                piece = every[pos:pos + chunk - len(take)]
+                take += piece
+                pos = (pos + len(piece)) % len(every)
+            paint(sock, [address(bx + x, by + y, cur[y][x]) for x, y in take], rate)
+    finally:
+        seen["stop"] = True
+
+
 def read_target(url=TARGET):
     """Fetch and check the shared target. Only a place and a look can be set, nothing else."""
     req = urllib.request.Request(f"{url}?{int(time.time())}", headers={"User-Agent": "newline-painter"})
@@ -520,7 +635,10 @@ def read_target(url=TARGET):
     if not isinstance(t, dict):
         raise ValueError("target is not an object")
     out = {"active": t.get("active", True), "stack": t.get("stack", False), "tight": t.get("tight", False),
-           "x": t.get("x"), "y": t.get("y"), "size": t.get("size"), "ground": t.get("ground", "pink")}
+           "x": t.get("x"), "y": t.get("y"), "size": t.get("size"), "ground": t.get("ground", "pink"),
+           "scroll": t.get("scroll", 0)}
+    if type(out["scroll"]) not in (int, float) or not 0 <= out["scroll"] <= 20:
+        raise ValueError("scroll must be a number of dots per second, 0 to 20")
     if out["stack"] == 3 and type(out["stack"]) is int:
         pass                                         # three lines
     elif type(out["stack"]) is not bool:
@@ -576,7 +694,10 @@ def team(sock, rate, nonstop=False):
             continue
         img = badge(t["size"])
         print(f"\nTeam target: {len(img[0])}x{len(img)} at {t['x']},{t['y']}. Ctrl+C stops.", flush=True)
-        watch(sock, img, t["x"], t["y"], rate, t["size"], moved=refresh, nonstop=nonstop)
+        if t["scroll"] and t["stack"] is False:
+            scroll_watch(sock, t["x"], t["y"], rate, t["size"], t["scroll"], moved=refresh)
+        else:
+            watch(sock, img, t["x"], t["y"], rate, t["size"], moved=refresh, nonstop=nonstop)
 
 
 def main():
@@ -590,6 +711,8 @@ def main():
     p.add_argument("--loop", action="store_true", help="watch and repair until Ctrl+C")
     p.add_argument("--nonstop", action="store_true",
                    help="with --team or --loop: never sleep, keep repainting the whole badge (servers and VMs only)")
+    p.add_argument("--scroll", type=float, default=0, metavar="SPEED",
+                   help="scroll the text like a banner, SPEED dots per second (one line only)")
     p.add_argument("--stack", action="store_true", help="two lines: NEWLINE over .GENT")
     p.add_argument("--three", action="store_true", help="three lines: NEW over LINE over .GENT")
     p.add_argument("--tight", action="store_true", help="with --stack --size 4: 168x57 instead of 168x62")
@@ -608,6 +731,11 @@ def main():
         p.error("--letters-only needs --loop and does not work with --grow")
     if a.nonstop and not (a.team or (a.send and a.loop)):
         p.error("--nonstop needs --team, or --send --loop")
+    if a.scroll and (a.stack or a.three or a.team or a.letters_only or a.grow or not 0 < a.scroll <= 20):
+        p.error("--scroll is 0-20 dots per second, one line only, and not with --team "
+                "(the team scrolls when target.json says so)")
+    if a.scroll and a.send and not a.loop:
+        p.error("--scroll needs --loop")
     set_look(3 if a.three else a.stack, a.tight, "black" if a.black else "white" if a.invert else "pink")
     img = badge(a.size)
     w, h = len(img[0]), len(img)
@@ -636,6 +764,15 @@ def main():
         except (OSError, ValueError, zlib.error, http.client.HTTPException) as e:
             raise SystemExit(f"Could not read the canvas ({e}). Try again.")
         return
+    if a.scroll and not a.send:                      # preview: some frames under each other
+        step = max(1, scroll_period() // 8)
+        sheet = []
+        for o in range(0, scroll_period(), step):
+            sheet += scroll_frame(o, a.size) + [[(0, 0, 0)] * w] * 2
+        write_png("preview.png", sheet)
+        print(f"Preview only, nothing sent. Wrote preview.png: every {step}th of {scroll_period()} frames. "
+              f"One loop takes {scroll_period() / a.scroll:.0f}s at {a.scroll:g} dots/s.")
+        return
     if not (a.send or a.team):
         write_png("preview.png", img)
         print(f"Preview only, nothing sent. Wrote preview.png ({w}x{h}, {len(targets)} pings, "
@@ -647,6 +784,9 @@ def main():
     try:
         if a.team:
             team(sock, a.rate, a.nonstop)
+        elif a.scroll:
+            print(f"Scrolling {w}x{h} at {a.x},{a.y}, {a.scroll:g} dots/s. Ctrl+C stops.", flush=True)
+            scroll_watch(sock, a.x, a.y, a.rate, a.size, a.scroll)
         elif a.loop:
             print(f"Watching {w}x{h} at {a.x},{a.y}. Ctrl+C stops.", flush=True)
             watch(sock, img, a.x, a.y, a.rate, a.size, a.max_size if a.grow else 0, nonstop=a.nonstop)

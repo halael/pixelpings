@@ -71,6 +71,7 @@ This is for people who can push to this repo. Edit `target.json`:
 | `tight` | `true`: size 4 stacked becomes 168x57 instead of 168x62 |
 | `ground` | `pink` (white letters), `white` or `black` (pink letters). Use the colour the empty board has right now |
 | `active` | `false` pauses everyone |
+| `scroll` | `0`: still. A number: the text scrolls like a banner, that many dots per second (one line only). Each frame changes thousands of pixels, so keep it slow: `1` at size 5, `2` at size 3 |
 
 Stacked sizes: 3 = 127x47, 4 = 168x62, 5 = 209x77, 6 = 250x92. Three lines: 3 = 91x71, 4 = 120x94, 5 = 149x117, 6 = 178x140.
 
