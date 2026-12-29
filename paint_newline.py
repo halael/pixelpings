@@ -26,6 +26,8 @@ MAX_RATE = 48000            # the site's limit per /64, from /api/config
 TIGHT = False                # stacked size 4 squeezed to 168x57
 LETTERS_ONLY = False         # leave the background alone
 STACKED = False              # True: NEWLINE over .GENT, 3: NEW over LINE over .GENT
+SLICES = 8                   # nonstop: the cool part of the badge is spread over this many rounds
+HOT, HEAT_FADE = 0.5, 0.7    # nonstop: hot from this heat on; heat left after each check
 OFFLINE = (errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ENETDOWN, errno.EHOSTDOWN, errno.EADDRNOTAVAIL)
 PINK, WHITE = (0xFF, 0x2E, 0x6E), (255, 255, 255)
 INK, PAPER = WHITE, PINK      # letters and background, swapped by --invert
@@ -372,7 +374,9 @@ def watch(sock, img, bx, by, rate, size=2, max_size=0, grow_after=180, moved=Non
     With max_size, grow one size after `grow_after` calm seconds if there is free noise
     around the badge, and go back if the bigger badge can't hold.
     With moved, a function, return as soon as it says True.
-    With nonstop, never sleep: between checks, keep repainting the whole badge at `rate`.
+    With nonstop, never sleep: between checks, keep repainting at `rate`. Pixels that keep
+    getting painted over are "hot" and go into every round; the rest of the badge is spread
+    over `SLICES` rounds, so it is still all repainted every second or two.
     """
     h, w = len(img), len(img[0])
     history, good_since, older, no_grow_until, penalty = [], None, None, 0, 600
@@ -385,11 +389,32 @@ def watch(sock, img, bx, by, rate, size=2, max_size=0, grow_after=180, moved=Non
     broken_before, last_check, low_since, last_tip = None, None, None, -1e9
     tty = sys.stdout.isatty()
 
+    heat = {}                                        # nonstop: (x, y) -> how often it was broken lately
+
+    def warm(broken_now):
+        """nonstop: after a check, cool every pixel down and heat up the broken ones."""
+        for p in list(heat):
+            heat[p] *= HEAT_FADE
+            if heat[p] < 0.05:
+                del heat[p]
+        for p in broken_now:
+            heat[p] = heat.get(p, 0) + 1
+
     def keep_painting(seconds):
-        """nonstop: repaint the whole badge over and over for `seconds`."""
-        end = time.monotonic() + seconds
+        """nonstop: for `seconds`, paint rounds of all hot pixels plus a slice of the rest."""
+        addr = {(x, y): address(bx + x, by + y, img[y][x]) for g in groups for x, y in g}
+        letters = set(groups[0])
+        hot = sorted((p for p, v in heat.items() if v >= HOT and p in addr),
+                     key=lambda p: (p not in letters, -heat[p]))[:max(1, rate // 4)]
+        hot_set = set(hot)
+        rest = [a for p, a in addr.items() if p not in hot_set]
+        random.shuffle(rest)
+        hot = [addr[p] for p in hot]
+        end, k = time.monotonic() + seconds, 0
         while time.monotonic() < end:
-            paint(sock, [address(bx + x, by + y, img[y][x]) for g in groups for x, y in g], rate)
+            paint(sock, hot + rest[k::SLICES], rate)
+            k = (k + 1) % SLICES
+        return len(hot)
 
     while True:
         if moved and moved():
@@ -417,12 +442,15 @@ def watch(sock, img, bx, by, rate, size=2, max_size=0, grow_after=180, moved=Non
         intact = 1 - len(flat) / total
         fixed = len(broken_before - flat) / (now - last_check) if broken_before is not None else 0
         broken_before, last_check = flat, now
+        if nonstop:
+            warm(flat)
 
         settled = settled or intact >= 0.7 or now - begun > 300
         low_since = None if intact >= 0.7 or not settled else (low_since or now)
         calm = intact >= 0.99
         pause = fast if nonstop else min(slow, pause * 2) if calm else fast
-        doing = ("nonstop at %d/s" % rate if nonstop
+        hot_now = sum(v >= HOT for v in heat.values())
+        doing = ("nonstop at %d/s, %d hot" % (rate, hot_now) if nonstop
                  else "calm, next check in %ds" % pause if calm else "repairing at %d/s" % rate)
         line = (f"{time.strftime('%H:%M:%S')}  {intact:6.1%} intact | letters broken {len(broken[0])} | "
                 f"repaired {fixed:.0f}/s | {doing}")
@@ -444,6 +472,7 @@ def watch(sock, img, bx, by, rate, size=2, max_size=0, grow_after=180, moved=Non
                 print(f"\nGROWING to size {size} ({len(img[0])}x{len(img)}) at {bx},{by}", flush=True)
                 h, w, total, groups = len(img), len(img[0]), len(img) * len(img[0]), repair_order(img)
                 broken_before, low_since, good_since, pause = None, None, None, fast
+                heat.clear()
                 grown_at = now
                 continue
             print(f"\nHealthy, but no free noise around it for size {size + 1}. Trying again later.", flush=True)
@@ -457,14 +486,11 @@ def watch(sock, img, bx, by, rate, size=2, max_size=0, grow_after=180, moved=Non
             h, w, total, groups = len(img), len(img[0]), len(img) * len(img[0]), repair_order(img)
             broken_before, low_since, good_since, pause = None, None, None, fast
             no_grow_until, penalty = now + penalty, min(7200, penalty * 2)
+            heat.clear()
             continue
 
-        if nonstop:                                  # broken pixels first, then everything until the next check
-            start = time.monotonic()
-            for g in broken:
-                if g:
-                    paint(sock, [address(bx + x, by + y, img[y][x]) for x, y in g], rate)
-            keep_painting(pause - (time.monotonic() - start))
+        if nonstop:                                  # hot pixels every round, the rest in slices
+            keep_painting(pause)
             continue
 
         # Pings get lost on Wi-Fi, so repeat the broken pixels for a while, letters first.

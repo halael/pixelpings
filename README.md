@@ -57,7 +57,7 @@ Each copy looks at the live board, finds the broken pixels and repaints only tho
 
 By default it sends at most 300 pings per second. The site allows 48,000, but Wi-Fi loses most of them if you go much faster. A server or VM on a wired connection can do 10,000. The site's limit counts per /64 network, so all copies on one network share those 48,000.
 
-Normally the script sleeps between checks of the board: up to a minute while the badge is intact. With `--nonstop` it never sleeps and keeps repainting the whole badge between checks, broken pixels first, so damage is gone within a fraction of a second. Use that only on a server or VM.
+Normally the script sleeps between checks of the board: up to a minute while the badge is intact. With `--nonstop` it never sleeps and keeps repainting between checks. Pixels that keep getting painted over are repainted several times a second, the rest of the badge every second or two. Use that only on a server or VM.
 
 ## Moving the badge
 
