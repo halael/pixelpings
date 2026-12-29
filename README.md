@@ -35,7 +35,15 @@ Everyone paints the same badge in the same place. The place is in [`target.json`
 
 Each copy looks at the live board, finds the broken pixels and repaints only those, letters first. You don't have to divide the work: the order is random, so several people fill the gaps together.
 
-It sends at most 300 pings per second. The site allows 48,000, but Wi-Fi loses most of them if you go much faster.
+By default it sends at most 300 pings per second. The site allows 48,000, but Wi-Fi loses most of them if you go much faster.
+
+On a server or VM with a wired IPv6 connection, 10,000 per second is fine:
+
+```bash
+python3 paint_newline.py --team --rate 10000
+```
+
+The site's limit counts per /64 network, so all copies on one network share those 48,000.
 
 ## Moving the badge
 
@@ -62,7 +70,7 @@ python3 paint_newline.py --snapshot board.png
 
 - Don't put the badge on top of other people's art, flags or text. Use empty space or leftover noise.
 - If someone paints a real picture over us, move instead of fighting it.
-- Keep the default rate.
+- Keep the default rate on Wi-Fi. On a server or VM, stay at 10,000 or below.
 
 ## Paint on your own
 
