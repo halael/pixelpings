@@ -9,29 +9,79 @@ One IPv6 ping paints one pixel, and other people paint over it all the time. The
 
 You need macOS or Linux, Python 3.9 or newer, and a network with IPv6 (the congress network has it). There is nothing to install.
 
-```bash
-curl -O https://raw.githubusercontent.com/halael/pixelpings/main/team.py
-```
+### On a laptop
 
-```bash
-python3 team.py
-```
+1. Check that you have IPv6. This should get replies:
+
+   ```bash
+   ping6 -c 3 pixelpings.ffmuc.net        # on Linux: ping -6 -c 3 pixelpings.ffmuc.net
+   ```
+
+2. Download the script into an empty folder:
+
+   ```bash
+   mkdir newline && cd newline
+   curl -O https://raw.githubusercontent.com/halael/pixelpings/main/team.py
+   ```
+
+3. Start it:
+
+   ```bash
+   python3 team.py
+   ```
+
+   On a Mac, use this instead so it doesn't fall asleep while the lid is open:
+
+   ```bash
+   caffeinate -i -s python3 team.py
+   ```
+
+4. Leave it running and keep your laptop awake. Closing the lid stops it. Press Ctrl+C to stop.
+
+If Linux says "Operation not permitted", run it with `sudo`.
+
+### On a server or VM
+
+Only on a wired connection with its own IPv6, not on Wi-Fi.
+
+1. Check that you have IPv6. This should get replies:
+
+   ```bash
+   ping -6 -c 3 pixelpings.ffmuc.net
+   ```
+
+2. Let normal users send pings, so you don't need `sudo`. Ubuntu 24.04 and other newer systems don't allow it by default:
+
+   ```bash
+   sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
+   echo 'net.ipv4.ping_group_range = 0 2147483647' | sudo tee /etc/sysctl.d/60-ping-group.conf
+   ```
+
+   The setting says `ipv4`, but it covers IPv6 pings too. The second line keeps it after a reboot.
+
+3. Download the script into an empty folder:
+
+   ```bash
+   mkdir newline && cd newline
+   curl -O https://raw.githubusercontent.com/halael/pixelpings/main/team.py
+   ```
+
+4. Start it in `tmux` or `screen`, so it keeps running when you log out:
+
+   ```bash
+   tmux new -s newline
+   python3 team.py --rate 10000 --nonstop
+   ```
+
+   Press Ctrl+B and then D to leave it running. `tmux attach -t newline` brings it back.
+
+`--rate 10000` sends up to 10,000 pings per second instead of 300. `--nonstop` never sleeps and keeps repainting the whole badge between checks. Together that is about 5 Mbit/s, or roughly 55 GB a day, so check what your host charges for outgoing traffic. Leave out `--nonstop` to send only when something is broken.
+
+### Updates
 
 `team.py` downloads `paint_newline.py` next to itself and runs it in team mode. Every minute or two it checks the repo for a newer version and restarts the painter with it, so you never have to download it again. If the painter crashes, it starts again.
 
 This means your computer runs whatever is in this repo's `main` branch, also later changes. Only use it if you trust the people who can push here. To run a fixed version instead, download `paint_newline.py` and run `python3 paint_newline.py --team`.
-
-Leave it running and keep your laptop awake. Closing the lid stops it. Press Ctrl+C to stop.
-
-On a Mac, this keeps it from falling asleep while the lid is open:
-
-```bash
-caffeinate -i -s python3 team.py
-```
-
-If Linux says "Operation not permitted", run it with `sudo`.
-
-No IPv6? Test with `ping6 pixelpings.ffmuc.net` (or `ping -6` on Linux).
 
 ## How team mode works
 
@@ -39,23 +89,9 @@ Everyone paints the same badge in the same place. The place is in [`target.json`
 
 Each copy looks at the live board, finds the broken pixels and repaints only those, letters first. You don't have to divide the work: the order is random, so several people fill the gaps together.
 
-By default it sends at most 300 pings per second. The site allows 48,000, but Wi-Fi loses most of them if you go much faster.
+By default it sends at most 300 pings per second. The site allows 48,000, but Wi-Fi loses most of them if you go much faster. A server or VM on a wired connection can do 10,000. The site's limit counts per /64 network, so all copies on one network share those 48,000.
 
-On a server or VM with a wired IPv6 connection, 10,000 per second is fine:
-
-```bash
-python3 team.py --rate 10000
-```
-
-The site's limit counts per /64 network, so all copies on one network share those 48,000.
-
-Normally the script sleeps between checks of the board: up to a minute while the badge is intact. On a server or VM you can add `--nonstop`. It never sleeps and keeps repainting the whole badge between checks, broken pixels first, so damage is gone within a fraction of a second:
-
-```bash
-python3 team.py --rate 10000 --nonstop
-```
-
-At 10,000 per second that is about 5 Mbit/s, or roughly 55 GB a day. Check what your host charges for outgoing traffic. Don't use it on a laptop or on Wi-Fi.
+Normally the script sleeps between checks of the board: up to a minute while the badge is intact. With `--nonstop` it never sleeps and keeps repainting the whole badge between checks, broken pixels first, so damage is gone within a fraction of a second. Use that only on a server or VM.
 
 ## Moving the badge
 
