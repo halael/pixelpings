@@ -73,6 +73,7 @@ This is for people who can push to this repo. Edit `target.json`:
 | `active` | `false` pauses everyone |
 | `look` | `plain`, or pixel art: `arcade` (pink to purple), `sunset` (orange to purple) or `classic` (pink with a shadow). Only for white letters in one line that don't scroll |
 | `decorate` | `true`: adds a `>`, a cursor, sparkles and the date to the pixel art badge. Copies with `--nonstop` also blink the cursor and run a shine over the letters every 30 seconds. Needs `size` × 2 free pixels on the left and `size` × 2 + 2 on the right. `x`, `y` stay the corner of the badge itself |
+| `pad` | 0 to 8: extra rows of background above and below the pixel art badge |
 | `scroll` | `0`: still. A number: the text scrolls like a banner, that many dots per second (one line only). Each frame changes thousands of pixels, so keep it slow: `1` at size 5, `2` at size 3 |
 
 Stacked sizes: 3 = 127x47, 4 = 168x62, 5 = 209x77, 6 = 250x92. Three lines: 3 = 91x71, 4 = 120x94, 5 = 149x117, 6 = 178x140.

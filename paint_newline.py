@@ -219,6 +219,16 @@ def decorate(img, size):
     return out, left
 
 
+def pad_rows(img, size, pad):
+    """Add `pad` rows above and below a pixel art badge. The letters' shadow runs on below."""
+    cols, shadow, edge = LOOKS[LOOK]
+    h, w = len(img), len(img[0])
+    ink = {(x, y) for y in range(h - 3, h) for x in range(w) if img[y][x] in (INK, edge)}
+    below = [[shadow if any((x - k, y - k) in ink for k in range(1, max(1, size // 2) + 1)) else cols[-1]
+              for x in range(w)] for y in range(h, h + pad)]
+    return [[cols[0]] * w for _ in range(pad)] + img + below
+
+
 def address(x, y, rgb):
     r, g, b = rgb
     # x and y go into the address as decimal digits; the last byte must be 00
@@ -974,7 +984,9 @@ def read_target(url=TARGET):
         raise ValueError("target is not an object")
     out = {"active": t.get("active", True), "stack": t.get("stack", False), "tight": t.get("tight", False),
            "x": t.get("x"), "y": t.get("y"), "size": t.get("size"), "ground": t.get("ground", "pink"),
-           "scroll": t.get("scroll", 0), "look": t.get("look", "plain"), "decorate": t.get("decorate") is True}
+           "scroll": t.get("scroll", 0), "look": t.get("look", "plain"), "decorate": t.get("decorate") is True, "pad": t.get("pad", 0)}
+    if type(out["pad"]) is not int or not 0 <= out["pad"] <= 8:
+        out["pad"] = 0
     if not isinstance(out["look"], str) or out["look"] not in LOOKS:
         out["look"] = "plain"                        # also for looks a newer version may have
     if type(out["scroll"]) not in (int, float) or not 0 <= out["scroll"] <= 20:
@@ -1044,6 +1056,11 @@ def team(sock, rate, nonstop=False):
                 img, x = more, x - left
                 if left:                             # the cursor is left to copies fast enough to blink it
                     still, frame = motion(img, t["size"])
+        pad = t["pad"]
+        if pad and LOOK in LOOKS and not t["scroll"] and not STACKED and INK == WHITE and pad <= y <= H - len(img) - pad:
+            img, still, y = pad_rows(img, t["size"], pad), pad_rows(still, t["size"], pad), y - pad
+            if frame:
+                frame = lambda now, inner=frame: (lambda key, c: (key, {(i, j + pad): v for (i, j), v in c.items()}))(*inner(now))
         print(f"\nTeam target: {len(img[0])}x{len(img)} at {x},{y}. Ctrl+C stops.", flush=True)
         if t["scroll"] and t["stack"] is False:
             scroll_watch(sock, t["x"], t["y"], rate, t["size"], t["scroll"], moved=refresh)
