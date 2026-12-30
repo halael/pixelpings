@@ -123,7 +123,47 @@ def dress(img, size):
     return out
 
 
-GOLD, CYAN = (0xFF, 0xD2, 0x3F), (0x5F, 0xE8, 0xFF)
+GOLD, CYAN, SHINE = (0xFF, 0xD2, 0x3F), (0x5F, 0xE8, 0xFF), (0xFF, 0xE6, 0x80)
+TINY = {"0": "75557", "1": "26227", "2": "61247", "3": "61216", "-": "00700", "M": "57755", "A": "25755", "Y": "55222"}
+
+
+def motion(img, size):
+    """Movement for a decorated badge: a blinking cursor, and a shine over the letters every 30 seconds.
+
+    Returns (the badge without the cursor's pixels, frame), where frame(seconds) gives a key that
+    changes with every new frame, and the colours that differ from img at that moment. It only
+    depends on the clock, so every copy shows the same frame.
+    """
+    cols, shadow, edge = LOOKS[LOOK]
+    h, w, x0 = len(img), len(img[0]), len(img[0]) - 2 * size
+    off, row = {}, len(cols) - 1
+    for y in range(h):
+        v = y / (h - 1) * row
+        n = min(int(v), row - 1)
+        for x in range(x0, w):
+            if img[y][x] in (GOLD, shadow):
+                bx = x - 2 * size                    # x counted from the plain badge
+                off[x, y] = cols[n + 1] if (v - n) * 16 > BAYER[y // 2 % 4][bx // 2 % 4] + 0.5 else cols[n]
+    letters = {}
+    for y in range(h):
+        for x in range(w):
+            if img[y][x] in (INK, edge):
+                letters.setdefault(x + y // 2, []).append((x, y))
+    still = [[None if (x, y) in off else c for x, c in enumerate(line)] for y, line in enumerate(img)]
+    step = 2 * size
+
+    def frame(t):
+        lit, at = int(t) % 2 == 0, int(t % 30 * 10)
+        if at * step > w + h:
+            at = -1
+        colours = {} if lit else dict(off)
+        if at >= 0:
+            for d in range(at * step - step, at * step):
+                for q in letters.get(d, ()):
+                    colours[q] = SHINE
+        return (lit, at), colours
+
+    return still, frame
 
 
 def decorate(img, size):
@@ -162,7 +202,15 @@ def decorate(img, size):
             elif x > x0 and y > 1 + size:
                 out[y][x] = shadow
     free = set(cols)
-    for letter, col, row, rgb in ((3, 3, 1, GOLD), (3, 4.4, 3, CYAN), (7, 1, 1, CYAN), (7, 3, 2.6, GOLD), (7, 4.4, 0.8, WHITE)):
+    for n, word in enumerate(("21-23", "MAY")) if size >= 5 else ():     # the date, in the empty corner of the L
+        x = left + 2 + 19 * size + (5 * size - 4 * len(word) + 3) // 2
+        for ch in word:
+            for yy, bits in enumerate(TINY[ch]):
+                for c in range(3):
+                    if int(bits) & (4 >> c):
+                        out[1 + int(1.4 * size) + 8 * n + yy][x + c] = WHITE
+            x += 4
+    for letter, col, row, rgb in ((7, 1, 1, CYAN), (7, 3, 2.6, GOLD), (7, 4.4, 0.8, WHITE)):
         x, y = left + 2 + int((6 * letter + col) * size), 1 + int(row * size)
         arm = 1 if rgb == WHITE else 2               # a small four-pointed star
         for k in range(-arm, arm + 1):
@@ -324,7 +372,8 @@ def repair_order(img):
     groups = ([], [], [])
     for y in range(h):
         for x in range(w):
-            groups[rank(x, y)].append((x, y))
+            if img[y][x] is not None:                # None: not ours to paint
+                groups[rank(x, y)].append((x, y))
     return (groups[0], [], []) if LETTERS_ONLY else groups
 
 
@@ -807,11 +856,12 @@ class Follower:
         return out
 
 
-def live_watch(sock, img, bx, by, rate, moved, nonstop=False):
+def live_watch(sock, img, bx, by, rate, moved, nonstop=False, frame=None):
     """Hear about every change and repaint only what really broke, letters first.
 
     With nonstop, spare speed is used while someone is painting over us: it goes to pixels that
     keep getting hit, then to a pass over the whole badge. When it is calm, almost nothing is sent.
+    With frame, from motion(), it also paints the moving parts.
     Returns True if `moved` said so, False if the live stream can't be followed.
     """
     groups = repair_order(img)
@@ -822,6 +872,7 @@ def live_watch(sock, img, bx, by, rate, moved, nonstop=False):
     random.shuffle(everything)
     queues = [collections.deque(i for i in everything if rank[i] == n) for n in range(3)]
     bad, due, waiting, hits = set(goal), {}, collections.deque(), {}
+    base, real, key, over, moving = dict(goal), {}, None, {}, {}
     hot, hot_at, next_hot, at, busy = [], 0, 0.0, 0, 0.0
     credit = 0.0
     start = last = shown = connected = time.monotonic()
@@ -835,16 +886,31 @@ def live_watch(sock, img, bx, by, rate, moved, nonstop=False):
                 connected = now
             elif now - connected > (60 if board.epoch is None else 30):
                 return False
+            if frame:
+                new_key, colours = frame(time.time())
+                if new_key != key:
+                    new = {(by + y) * W + bx + x: c for (x, y), c in colours.items()}
+                    for i in over.keys() | new.keys():
+                        c = new.get(i, base[i])
+                        if c != goal[i]:
+                            goal[i], addr[i], moving[i] = c, address(i % W, i // W, c), now + 4
+                            due.pop(i, None)
+                            bad.add(i)
+                            queues[0].appendleft(i)
+                    key, over = new_key, new
             while board.news:
                 broke = 0
                 for i, c in board.news.popleft():
+                    real[i] = c
                     if c == goal[i]:
                         bad.discard(i)
                         due.pop(i, None)
                     elif i not in bad:
                         bad.add(i)
-                        broke += 1
                         queues[rank[i]].append(i)
+                        if moving.get(i, 0) > now:   # just another copy that is a moment behind
+                            continue
+                        broke += 1
                         n, t = hits.get(i, (0.0, now))
                         hits[i] = (n * 0.5 ** ((now - t) / 6) + 1, now)
                 if broke > len(goal) * 0.002:
@@ -853,7 +919,9 @@ def live_watch(sock, img, bx, by, rate, moved, nonstop=False):
                 t, i = waiting.popleft()
                 if due.get(i) == t:
                     del due[i]
-                    if i in bad:
+                    if real.get(i) == goal[i]:       # changed and changed back: that is never reported
+                        bad.discard(i)
+                    elif i in bad:
                         queues[rank[i]].append(i)
             credit = min(credit + (now - last) * rate, max(1, rate * 0.1))
             last, room, batch = now, int(credit), []
@@ -969,20 +1037,23 @@ def team(sock, rate, nonstop=False):
             time.sleep(max(1, state["next"] - time.monotonic()))
             continue
         img, x, y = badge(t["size"]), t["x"], t["y"]
+        still, frame = img, None
         if t["decorate"] and not t["scroll"]:
             more, left = decorate(img, t["size"])
             if x >= left and x - left + len(more[0]) <= W:
                 img, x = more, x - left
+                if left:                             # the cursor is left to copies fast enough to blink it
+                    still, frame = motion(img, t["size"])
         print(f"\nTeam target: {len(img[0])}x{len(img)} at {x},{y}. Ctrl+C stops.", flush=True)
         if t["scroll"] and t["stack"] is False:
             scroll_watch(sock, t["x"], t["y"], rate, t["size"], t["scroll"], moved=refresh)
             continue
         if LIVE and time.monotonic() >= state["live_again"]:
-            if live_watch(sock, img, x, y, rate, refresh, nonstop):
+            if live_watch(sock, img if nonstop else still, x, y, rate, refresh, nonstop, frame if nonstop else None):
                 continue
             state["live_again"] = time.monotonic() + random.uniform(600, 900)
             print("\nCan't follow the live stream here. Checking the board the old way for a while.", flush=True)
-        watch(sock, img, x, y, rate, t["size"], moved=refresh_or_live, nonstop=nonstop)
+        watch(sock, still, x, y, rate, t["size"], moved=refresh_or_live, nonstop=nonstop)
 
 
 def main():
