@@ -243,6 +243,30 @@ def pad_rows(img, size, pad, top):
     return [[cols[0]] * w for _ in range(top)] + img + below
 
 
+def light_line(img, still, frame, rows):
+    """Add a dark line of `rows` pixels under the badge, with a flash of light running along it from left to right.
+
+    Takes and returns what motion() returns, plus img. The line is left to copies fast enough to move the light.
+    """
+    dark, w, h = LOOKS[LOOK][1], len(img[0]), len(img)
+    tail = (SHINE, INK, INK, SHINE, GOLD, GOLD, (0xFF, 0x2E, 0x6E), (0xB0, 0x18, 0x8A))      # from the front to the back
+    step = 6
+    img = img + [[dark] * w for _ in range(rows)]
+    still = still + [[None] * w for _ in range(rows)]
+
+    def lit(t):
+        key, colours = frame(t) if frame else (None, {})
+        at = int(t * 10) % (w // step + 20)          # 60 pixels per second: the site shows about 2 pictures per second
+        colours = dict(colours)
+        for n, c in enumerate(tail):
+            for x in range(max(0, (at - n) * step), min(w, (at - n + 1) * step)):
+                for y in range(h, h + rows):
+                    colours[x, y] = c
+        return (key, at), colours
+
+    return img, still, lit
+
+
 def address(x, y, rgb):
     r, g, b = rgb
     # x and y go into the address as decimal digits; the last byte must be 00
@@ -1006,6 +1030,9 @@ def read_target(url=TARGET):
     out["date"] = out["date"].upper().strip()
     if type(out["pad"]) is not int or not 0 <= out["pad"] <= 8:
         out["pad"] = 0
+    out["line"] = t.get("line", 0)
+    if type(out["line"]) is not int or not 0 <= out["line"] <= 8:
+        out["line"] = 0
     out["pad_top"] = t.get("pad_top", out["pad"])
     if type(out["pad_top"]) is not int or not 0 <= out["pad_top"] <= 8:
         out["pad_top"] = 0
@@ -1100,6 +1127,8 @@ def team(sock, rate, nonstop=False):
             img, still, y = pad_rows(img, t["size"], pad, top), pad_rows(still, t["size"], pad, top), y - top
             if frame:
                 frame = lambda now, inner=frame: (lambda key, c: (key, {(i, j + top): v for (i, j), v in c.items()}))(*inner(now))
+        if t["line"] and LOOK in LOOKS and not t["scroll"] and not STACKED and INK == WHITE and y + len(img) + t["line"] <= H:
+            img, still, frame = light_line(img, still, frame, t["line"])
         print(f"\nTeam target: {len(img[0])}x{len(img)} at {x},{y}. Ctrl+C stops.", flush=True)
         if t["scroll"] and t["stack"] is False:
             scroll_watch(sock, t["x"], t["y"], rate, t["size"], t["scroll"], moved=refresh)
