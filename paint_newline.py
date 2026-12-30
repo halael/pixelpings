@@ -66,6 +66,7 @@ FONT = {
     "3": "##### ....# ....# .#### ....# ....# #####",
     "7": "##### ....# ....# ...#. ..#.. ..#.. ..#..",
     ".": "..... ..... ..... ..... ..... .##.. .##..",
+    "-": "..... ..... ..... .###. ..... ..... .....",
 }
 
 
@@ -124,7 +125,6 @@ def dress(img, size):
 
 
 GOLD, CYAN, SHINE = (0xFF, 0xD2, 0x3F), (0x5F, 0xE8, 0xFF), (0xFF, 0xE6, 0x80)
-TINY = {"0": "75557", "1": "26227", "2": "61247", "3": "61216", "-": "00700", "M": "57755", "A": "25755", "Y": "55222"}
 
 
 def motion(img, size):
@@ -166,15 +166,19 @@ def motion(img, size):
     return still, frame
 
 
-def decorate(img, size):
+def decorate(img, size, date=""):
     """Add a > prompt on the left, a cursor on the right and some sparkles. Letters stay where they are.
 
+    With date, that text goes in gold between the letters and the cursor, at 3/5 of the size.
     Returns (wider image, how many pixels were added on the left).
     """
     if LOOK not in LOOKS or STACKED or INK != WHITE or size < 3:
         return img, 0
     cols, shadow, edge = LOOKS[LOOK]
-    h, w, left, right = len(img), len(img[0]), 2 * size, 2 * size + 2
+    ds = max(2, round(size * 0.6))                   # the date's dot size
+    pad = 2 * ds + 2
+    dw = (sum(4 if ch == " " else 6 for ch in date) - 1) * ds + 2 * pad if date else 0
+    h, w, left, right = len(img), len(img[0]), 2 * size, 2 * size + 2 + dw
 
     def ground(x, y):
         v = y / (h - 1) * (len(cols) - 1)
@@ -194,7 +198,20 @@ def decorate(img, size):
     for rgb, off in ((shadow, 1), (GOLD, 0)):
         for x, y in arrow:
             dot(x + off, y + off, d + (d > 1), rgb)
-    x0, x1 = left + w + 2, total - 3                 # the cursor: a gold block with the same shadow
+    if date:                                         # gold text with the same shadow as the >
+        y0, sh = (h - 7 * ds) // 2, max(1, ds // 2)
+        for rgb, off in ((shadow, sh), (GOLD, 0)):
+            x = left + w + pad
+            for ch in date:
+                if ch == " ":
+                    x += 4 * ds
+                    continue
+                for r, row in enumerate(FONT[ch].split()):
+                    for c, v in enumerate(row):
+                        if v == "#":
+                            dot(x + c * ds + off, y0 + r * ds + off, ds, rgb)
+                x += 6 * ds
+    x0, x1 = left + w + dw + 2, total - 3            # the cursor: a gold block with the same shadow
     for y in range(1 + size, h - size):
         for x in range(x0, x1 + 2):
             if x < x1 and y < h - size - 1:
@@ -202,14 +219,6 @@ def decorate(img, size):
             elif x > x0 and y > 1 + size:
                 out[y][x] = shadow
     free = set(cols)
-    for n, word in enumerate(("21-23", "MAY")) if size >= 5 else ():     # the date, in the empty corner of the L
-        x = left + 2 + 19 * size + (5 * size - 4 * len(word) + 3) // 2
-        for ch in word:
-            for yy, bits in enumerate(TINY[ch]):
-                for c in range(3):
-                    if int(bits) & (4 >> c):
-                        out[1 + int(1.4 * size) + 8 * n + yy][x + c] = WHITE
-            x += 4
     for letter, col, row, rgb in ((7, 1, 1, CYAN), (7, 3, 2.6, GOLD), (7, 4.4, 0.8, WHITE)):
         x, y = left + 2 + int((6 * letter + col) * size), 1 + int(row * size)
         arm = 1 if rgb == WHITE else 2               # a small four-pointed star
@@ -984,7 +993,12 @@ def read_target(url=TARGET):
         raise ValueError("target is not an object")
     out = {"active": t.get("active", True), "stack": t.get("stack", False), "tight": t.get("tight", False),
            "x": t.get("x"), "y": t.get("y"), "size": t.get("size"), "ground": t.get("ground", "pink"),
-           "scroll": t.get("scroll", 0), "look": t.get("look", "plain"), "decorate": t.get("decorate") is True, "pad": t.get("pad", 0)}
+           "scroll": t.get("scroll", 0), "look": t.get("look", "plain"), "decorate": t.get("decorate") is True,
+           "date": t.get("date", ""), "pad": t.get("pad", 0)}
+    if (not isinstance(out["date"], str) or len(out["date"]) > 20
+            or any(ch not in FONT and ch != " " for ch in out["date"].upper())):
+        raise ValueError(f"date must be at most 20 of these characters: {''.join(sorted(FONT))} and space")
+    out["date"] = out["date"].upper().strip()
     if type(out["pad"]) is not int or not 0 <= out["pad"] <= 8:
         out["pad"] = 0
     if not isinstance(out["look"], str) or out["look"] not in LOOKS:
@@ -1051,7 +1065,7 @@ def team(sock, rate, nonstop=False):
         img, x, y = badge(t["size"]), t["x"], t["y"]
         still, frame = img, None
         if t["decorate"] and not t["scroll"]:
-            more, left = decorate(img, t["size"])
+            more, left = decorate(img, t["size"], t["date"])
             if x >= left and x - left + len(more[0]) <= W:
                 img, x = more, x - left
                 if left:                             # the cursor is left to copies fast enough to blink it
