@@ -72,9 +72,9 @@ This is for people who can push to this repo. Edit `target.json`:
 | `ground` | `pink` (white letters), `white` or `black` (pink letters). Use the colour the empty board has right now |
 | `active` | `false` pauses everyone |
 | `look` | `plain`, or pixel art: `arcade` (pink to purple), `sunset` (orange to purple) or `classic` (pink with a shadow). Only for white letters in one line that don't scroll |
-| `decorate` | `true`: adds a `>`, a cursor and sparkles to the pixel art badge. Copies with `--nonstop` also blink the cursor and run a shine over the letters every 30 seconds. Needs `size` × 2 free pixels on the left and `size` × 2 + 2 on the right. `x`, `y` stay the corner of the badge itself |
+| `decorate` | `true`: adds a `>`, a cursor and sparkles to the pixel art badge. Copies with `--nonstop` also let the heart beat and run a shine over the letters every 30 seconds. Needs `size` × 2 free pixels on the left and `size` × 2 + 2 on the right. `x`, `y` stay the corner of the badge itself |
 | `pad` | 0 to 8: extra rows of background above and below the pixel art badge |
-| `date` | With `decorate`: text between the letters and the cursor, in the same style and height but narrower, for example `"21-23 MAY"`. At size 5 that makes the badge 550 wide instead of 381. Leave it out for no date |
+| `date` | With `decorate`: text between the letters and the heart, in the same style and height but narrower, for example `"21-23 MAY"`. At size 5 that makes the badge 550 wide instead of 381. Leave it out for no date |
 | `pad_top` | Rows above only, if they should differ from `pad` |
 | `line` | 0 to 8: a dark line that many pixels high under the badge, with a light running along it (moved by copies with `--nonstop`) |
 | `scroll` | `0`: still. A number: the text scrolls like a banner, that many dots per second (one line only). Each frame changes thousands of pixels, so keep it slow: `1` at size 5, `2` at size 3 |

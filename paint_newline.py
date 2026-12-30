@@ -130,24 +130,19 @@ def dress(img, size):
 
 GOLD, CYAN, SHINE = (0xFF, 0xD2, 0x3F), (0x5F, 0xE8, 0xFF), (0xFF, 0xE6, 0x80)
 
+HEART = (".##...##.", "####.####", "#########", "#########", ".#######.", "..#####..", "...###...", "....#....")
+
 
 def motion(img, size):
-    """Movement for a decorated badge: a blinking cursor, and a shine over the letters every 30 seconds.
+    """Movement for a decorated badge: a beating heart at the end, and a shine over the letters every 30 seconds.
 
-    Returns (the badge without the cursor's pixels, frame), where frame(seconds) gives a key that
+    Returns (the badge without the heart's pixels, frame), where frame(seconds) gives a key that
     changes with every new frame, and the colours that differ from img at that moment. It only
     depends on the clock, so every copy shows the same frame.
     """
-    cols, shadow, edge = LOOKS[LOOK]
-    h, w, x0 = len(img), len(img[0]), len(img[0]) - 2 * size
-    off, row = {}, len(cols) - 1
-    for y in range(h):
-        v = y / (h - 1) * row
-        n = min(int(v), row - 1)
-        for x in range(x0, w):
-            if img[y][x] in (GOLD, shadow):
-                bx = x - 2 * size                    # x counted from the plain badge
-                off[x, y] = cols[n + 1] if (v - n) * 16 > BAYER[y // 2 % 4][bx // 2 % 4] + 0.5 else cols[n]
+    edge = LOOKS[LOOK][2]
+    h, w = len(img), len(img[0])
+    off = {(x, y): INK for y in range(h) for x in range(w - 11, w) if img[y][x] == GOLD}      # the heart beats: gold, white
     letters = {}
     for y in range(h):
         for x in range(w):
@@ -171,9 +166,9 @@ def motion(img, size):
 
 
 def decorate(img, size, date=""):
-    """Add a > prompt on the left, a cursor on the right and some sparkles. Letters stay where they are.
+    """Add a > prompt on the left, a heart on the right and some sparkles. Letters stay where they are.
 
-    With date, that text goes between the letters and the cursor: same height and colours, but narrower.
+    With date, that text goes between the letters and the heart: same height and colours, but narrower.
     Returns (wider image, how many pixels were added on the left).
     """
     if LOOK not in LOOKS or STACKED or INK != WHITE or size < 3:
@@ -203,7 +198,7 @@ def decorate(img, size, date=""):
         for x, y in arrow:
             dot(x + off, y + off, d + (d > 1), rgb)
     if date:                                         # the same style as the letters
-        text, x = set(), left + w + pad + ds + 1       # a bit more room after the domain name than before the cursor
+        text, x = set(), left + w + pad + ds + 1       # a bit more room after the domain name than before the heart
         for ch in date:
             for n, row in enumerate(FONT[ch].split() if ch != " " else ()):
                 for c, v in enumerate(row):
@@ -216,13 +211,11 @@ def decorate(img, size, date=""):
                     dot(x + k, y + k, 1, shadow)
         for x, y in text:
             out[y][x] = INK if (x, y + 1) in text else edge
-    x0, x1 = left + w + dw + 2, total - 3            # the cursor: a gold block with the same shadow
-    for y in range(1 + size, h - size):
-        for x in range(x0, x1 + 2):
-            if x < x1 and y < h - size - 1:
-                out[y][x] = GOLD
-            elif x > x0 and y > 1 + size:
-                out[y][x] = shadow
+    if size > 3:                                     # a small heart at the end, with the same shadow as the >
+        heart = [(total - 11 + c, h // 2 - 4 + n) for n, row in enumerate(HEART) for c, v in enumerate(row) if v == "#"]
+        for rgb, off in ((shadow, 1), (GOLD, 0)):
+            for x, y in heart:
+                dot(x + off, y + off, 1, rgb)
     free = set(cols)
     for letter, col, row, rgb in ((7, 1, 1, CYAN), (7, 3, 2.6, GOLD), (7, 4.4, 0.8, WHITE)):
         x, y = left + 2 + int((6 * letter + col) * size), 1 + int(row * size)
@@ -1123,7 +1116,7 @@ def team(sock, rate, nonstop=False):
             more, left = decorate(img, t["size"], t["date"])
             if x >= left and x - left + len(more[0]) <= W:
                 img, x = more, x - left
-                if left:                             # the cursor is left to copies fast enough to blink it
+                if left:                             # the heart is left to copies fast enough to let it beat
                     still, frame = motion(img, t["size"])
         pad, top = t["pad"], t["pad_top"]
         if (pad or top) and LOOK in LOOKS and not t["scroll"] and not STACKED and INK == WHITE and top <= y <= H - len(img) - pad:
