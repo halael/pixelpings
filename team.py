@@ -112,6 +112,9 @@ def main():
                 ran_long = True
                 continue
             child = None
+            if rc == 3:
+                print("[team] The game is over. Stopping.", flush=True)
+                return
             if rc == 2 and not ran_long and time.monotonic() - started < 10:
                 sys.exit(2)                          # wrong options: the painter already said why
             print(f"\n[team] The painter stopped (exit code {rc}). Starting again in 30s ...", flush=True)

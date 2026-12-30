@@ -1117,6 +1117,9 @@ def set_look(stack, tight, ground, look="plain"):
     INK, PAPER = {"pink": (WHITE, PINK), "white": (PINK, WHITE), "black": (PINK, (0, 0, 0))}[ground]
 
 
+GAME_OVER = True                                     # the event ended: never send again
+
+
 def main_commit():
     """The commit the repo's main branch is on now, or None if GitHub can't be asked."""
     try:
@@ -1283,6 +1286,9 @@ def main():
         print(f"First pixel would be: {targets[0]}")
         return
 
+    if GAME_OVER:
+        print("The game is over, thanks for painting! Nothing is sent anymore.", flush=True)
+        sys.exit(3)                                  # team.py stops for good on this code
     sock = open_socket()
     try:
         if a.team:

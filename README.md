@@ -1,5 +1,7 @@
 # NEWLINE.GENT on Pixelpings
 
+> **The game is over.** The painter no longer sends anything, and `team.py` stops by itself. Thanks for painting!
+
 Help paint **NEWLINE.GENT** on the [Pixelpings](https://pixelpings.ffmuc.net/) board at 40C3, and keep it there.
 One IPv6 ping paints one pixel, and other people paint over it all the time. The more of us repair it, the better it holds.
 
