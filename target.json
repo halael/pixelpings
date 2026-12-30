@@ -13,5 +13,6 @@
   "pad_top": 0,
   "line": 4,
   "date": "21-23 MAY",
-  "right": 7
+  "right": 7,
+  "around_ring": true
 }

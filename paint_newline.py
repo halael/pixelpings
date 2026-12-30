@@ -18,7 +18,7 @@ One IPv6 ping paints one pixel.
                                             preview a scrolling banner (add --send --loop to paint it)
   options: --x 1416 --y 353 --size 2 --rate 300 --stack
 """
-import argparse, collections, errno, http.client, io, json, random, re, shutil, socket, struct, sys, threading, time, urllib.request, zlib
+import argparse, base64, collections, errno, http.client, io, json, random, re, shutil, socket, struct, sys, threading, time, urllib.request, zlib
 
 STREAM = "https://pixelpings.ffmuc.net/api/stream?display=1"
 TARGET = "https://raw.githubusercontent.com/halael/pixelpings/main/target.json"
@@ -263,6 +263,62 @@ def light_line(img, still, frame, rows):
         return (key, min(n, int(run * 10))), colours
 
     return img, still, lit
+
+
+# Around the pink ring right of the letters: 1 bit per pixel of this box, set where only wallpaper was.
+# The ring and its arrows are not in it, so we never paint on them.
+RING_BOX = (1893, 957, 2077, 1108)
+RING_FREE = (
+    'c-rljJ#yPH5QP_p$M9r4LXpOW#=JsG7aH>_If6<RP6*88KDh#pkQ)SLx}ao16WKqIl<X5^gn|-3QQ+Hs3t(%#j#>=>gm<(98sjCljMD|}LB{ma'
+    '9027UJH`3E4j%8Op6YNpxtIIlViu>;+_^-HfmjT(KMNH9JbBWAU*_!_LuDPa-NxTRmUxQa2IOE;;luWwCJZenX7f&yTB=67i4&4<sdB579?FuF'
+    'Zk6I;Y7|~pDIRaym{x29O<f`fY8QnzkqcuaIms;wO?Ffak<18gQD_Rg7}?RTDeU3Il@qxv4$YvRgk;9}_}GMZ&~ZIQ_OzJNuvi(z%!Ylk>{Vp<'
+    'l2w;oHf(t0%m=6O*epdBrRa7Vk2y+}L^1nCG0C14R}!xHRZ36sD`=7IrD&oQ(ow?fQFdCehb&<d&Rc8*2Q8&2At%8d201Nwz<7$pZY0HuK`_N$'
+    '7mNyh77Wm9zFFapu{}cQNn#`&h@V)leTCGiX;^9w4ji04K<-!U6`MVjfwB^5dEz`rP&`&jtsxm0k6?I0Z0IM7g)xNzJ9-lR0bW|DRj?FnuE14Q'
+    'F;^2s>+tz4PIjUMI&i%40B;|&QEVCGg5{lQHbJmqjQ{3cMR6BQU_3*W^&Q+uE*M@6xN0tNZkQ)=jD3a+3?A+AWyPeVF1R!$v;y%$uKA<jBvA&$'
+    '4~X4q#cb({z2szO+`%5rbk9`tmJ`b+EqH90Ov9NT7mV%<n0?FmdBGUQfF{x2vtZtIE8z~vmj!d3(39Z|cZ#KEPb*HB_zO?+XM?{sT<crIf9uUL'
+    'Rk)7pxQ_pLBst@F@jG~--2${D?G?-6^#R^B3>z#5qu_a+d&M_;FTe7kD|nPHRC+)=3f^&N(eqVLZo!%HxE}w4B_7dN=##MY5P}W%AM$=}L<ZG!'
+    'Xjs~oK`yWliVHV6j9Zh#Z8Wz;jPdZ`mWcDp4HRQ+pj=i=C!k`ZeHCLoVBQ!HcX*N&#qb?|6*&Yx!FV?|Ji&d?vjLu4I;q!vfN8j&q)n_1m(RDi'
+    '({LPrK0@e1!#AnBefm*P<L_^G$#FyU4-xpRdH'
+)
+
+
+def around_ring(img, still, frame, x, y):
+    """Put the badge's background around the ring, with some stars. The ring itself is left alone.
+
+    Takes the badge at x, y and returns the bigger (img, still, frame, x, y); None marks pixels that aren't ours.
+    """
+    x0, y0, x1, y1 = RING_BOX
+    raw, wide, ground = zlib.decompress(base64.b85decode("".join(RING_FREE))), x1 - x0, LOOKS[LOOK][0][-1]
+    left, top, w = min(x, x0), min(y, y0), max(x + len(img[0]), x1) - min(x, x0)
+    back = [[None] * w for _ in range(max(y + len(img), y1) - top)]
+
+    def ours(i, j):
+        n = (j - y0) * wide + i - x0
+        return x0 <= i < x1 and y0 <= j < y1 and raw[n >> 3] >> (n & 7) & 1
+
+    for j in range(y0, y1):
+        for i in range(x0, x1):
+            if ours(i, j):
+                back[j - top][i - left] = ground
+    for i, j, arm, rgb in ((1903, 972, 3, GOLD), (2061, 966, 3, INK), (2066, 1000, 2, CYAN), (1900, 1012, 2, INK), (1960, 1000, 2, CYAN),
+                           (2002, 1003, 2, INK), (2068, 1030, 2, GOLD), (2020, 1095, 2, CYAN), (2070, 1097, 2, GOLD)):
+        for k in range(-arm, arm + 1):
+            for a, b in ((i + k, j), (i, j + k)):
+                if ours(a, b):
+                    back[b - top][a - left] = rgb
+    out = []
+    for part in (img, still):
+        rows = [list(row) for row in back]
+        for j, row in enumerate(part):
+            rows[y - top + j][x - left:x - left + len(row)] = row
+        out.append(rows)
+    dx, dy = x - left, y - top
+
+    def shifted(t):
+        key, colours = frame(t)
+        return key, {(i + dx, j + dy): c for (i, j), c in colours.items()}
+
+    return out[0], out[1], shifted if frame else None, left, top
 
 
 def address(x, y, rgb):
@@ -1028,6 +1084,7 @@ def read_target(url=TARGET):
     out["date"] = out["date"].upper().strip()
     if type(out["pad"]) is not int or not 0 <= out["pad"] <= 8:
         out["pad"] = 0
+    out["around_ring"] = t.get("around_ring") is True
     out["right"] = t.get("right", 0)
     if type(out["right"]) is not int or not 0 <= out["right"] <= 40:
         out["right"] = 0
@@ -1130,6 +1187,8 @@ def team(sock, rate, nonstop=False):
                 frame = lambda now, inner=frame: (lambda key, c: (key, {(i, j + top): v for (i, j), v in c.items()}))(*inner(now))
         if t["line"] and LOOK in LOOKS and not t["scroll"] and not STACKED and INK == WHITE and y + len(img) + t["line"] <= H:
             img, still, frame = light_line(img, still, frame, t["line"])
+        if t["around_ring"] and LOOK in LOOKS and (x + len(img[0]), y) == (RING_BOX[2], 1042) and len(img) == 43:
+            img, still, frame, x, y = around_ring(img, still, frame, x, y)      # only fits this one place
         print(f"\nTeam target: {len(img[0])}x{len(img)} at {x},{y}. Ctrl+C stops.", flush=True)
         if t["scroll"] and t["stack"] is False:
             scroll_watch(sock, t["x"], t["y"], rate, t["size"], t["scroll"], moved=refresh)
