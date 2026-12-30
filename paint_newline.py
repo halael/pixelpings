@@ -249,20 +249,23 @@ def light_line(img, still, frame, rows):
     Takes and returns what motion() returns, plus img. The line is left to copies fast enough to move the light.
     """
     dark, w, h = LOOKS[LOOK][1], len(img[0]), len(img)
-    tail = (SHINE, INK, INK, SHINE, GOLD, GOLD, (0xFF, 0x2E, 0x6E), (0xB0, 0x18, 0x8A))      # from the front to the back
-    step = 6
+    tail = (INK, INK, SHINE, GOLD, (0xFF, 0x2E, 0x6E))       # from the front to the back
+    run, rest = 4.5, 1.0                             # seconds for one pass, and between two passes
     img = img + [[dark] * w for _ in range(rows)]
     still = still + [[None] * w for _ in range(rows)]
 
     def lit(t):
         key, colours = frame(t) if frame else (None, {})
-        at = int(t * 10) % (w // step + 20)          # 60 pixels per second: the site shows about 2 pictures per second
+        n = int(t % (run + rest) * 10)               # 10 steps per second
+        part = min(1.0, n / 10 / run)                # how much of this pass is done
+        length = 8 + int(24 * part)                  # each colour of the tail gets longer with the speed
+        front = int(part * part * (w + 5 * 32))      # it starts slowly and gets faster and faster
         colours = dict(colours)
-        for n, c in enumerate(tail):
-            for x in range(max(0, (at - n) * step), min(w, (at - n + 1) * step)):
+        for k, c in enumerate(tail if part < 1 else ()):
+            for x in range(max(0, front - (k + 1) * length), min(w, front - k * length)):
                 for y in range(h, h + rows):
                     colours[x, y] = c
-        return (key, at), colours
+        return (key, min(n, int(run * 10))), colours
 
     return img, still, lit
 
