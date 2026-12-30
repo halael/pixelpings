@@ -173,13 +173,13 @@ def motion(img, size):
 def decorate(img, size, date=""):
     """Add a > prompt on the left, a cursor on the right and some sparkles. Letters stay where they are.
 
-    With date, that text goes in gold between the letters and the cursor, at 3/5 of the size.
+    With date, that text goes between the letters and the cursor: same height and colours, but narrower.
     Returns (wider image, how many pixels were added on the left).
     """
     if LOOK not in LOOKS or STACKED or INK != WHITE or size < 3:
         return img, 0
     cols, shadow, edge = LOOKS[LOOK]
-    ds = max(2, round(size * 0.6))                   # the date's dot size
+    ds = max(2, round(size * 0.6))                   # how wide the date's dots are
     pad = 2 * ds + 2
     dw = (sum(4 if ch == " " else 6 for ch in date) - 1) * ds + 2 * pad if date else 0
     h, w, left, right = len(img), len(img[0]), 2 * size, 2 * size + 2 + dw
@@ -202,19 +202,20 @@ def decorate(img, size, date=""):
     for rgb, off in ((shadow, 1), (GOLD, 0)):
         for x, y in arrow:
             dot(x + off, y + off, d + (d > 1), rgb)
-    if date:                                         # gold text with the same shadow as the >
-        y0, sh = (h - 7 * ds) // 2, max(1, ds // 2)
-        for rgb, off in ((shadow, sh), (GOLD, 0)):
-            x = left + w + pad
-            for ch in date:
-                if ch == " ":
-                    x += 4 * ds
-                    continue
-                for r, row in enumerate(FONT[ch].split()):
-                    for c, v in enumerate(row):
-                        if v == "#":
-                            dot(x + c * ds + off, y0 + r * ds + off, ds, rgb)
-                x += 6 * ds
+    if date:                                         # the same style as the letters
+        text, x = set(), left + w + pad + ds + 1       # a bit more room after the domain name than before the cursor
+        for ch in date:
+            for n, row in enumerate(FONT[ch].split() if ch != " " else ()):
+                for c, v in enumerate(row):
+                    if v == "#":
+                        text.update((x + c * ds + a, 1 + n * size + b) for a in range(ds) for b in range(size))
+            x += (4 if ch == " " else 6) * ds
+        for x, y in text:
+            for k in range(1, max(1, size // 2) + 1):
+                if (x + k, y + k) not in text:
+                    dot(x + k, y + k, 1, shadow)
+        for x, y in text:
+            out[y][x] = INK if (x, y + 1) in text else edge
     x0, x1 = left + w + dw + 2, total - 3            # the cursor: a gold block with the same shadow
     for y in range(1 + size, h - size):
         for x in range(x0, x1 + 2):
@@ -232,14 +233,14 @@ def decorate(img, size, date=""):
     return out, left
 
 
-def pad_rows(img, size, pad):
-    """Add `pad` rows above and below a pixel art badge. The letters' shadow runs on below."""
+def pad_rows(img, size, pad, top):
+    """Add `top` rows above and `pad` rows below a pixel art badge. The letters' shadow runs on below."""
     cols, shadow, edge = LOOKS[LOOK]
     h, w = len(img), len(img[0])
     ink = {(x, y) for y in range(h - 3, h) for x in range(w) if img[y][x] in (INK, edge)}
     below = [[shadow if any((x - k, y - k) in ink for k in range(1, max(1, size // 2) + 1)) else cols[-1]
               for x in range(w)] for y in range(h, h + pad)]
-    return [[cols[0]] * w for _ in range(pad)] + img + below
+    return [[cols[0]] * w for _ in range(top)] + img + below
 
 
 def address(x, y, rgb):
@@ -1005,6 +1006,9 @@ def read_target(url=TARGET):
     out["date"] = out["date"].upper().strip()
     if type(out["pad"]) is not int or not 0 <= out["pad"] <= 8:
         out["pad"] = 0
+    out["pad_top"] = t.get("pad_top", out["pad"])
+    if type(out["pad_top"]) is not int or not 0 <= out["pad_top"] <= 8:
+        out["pad_top"] = 0
     if not isinstance(out["look"], str) or out["look"] not in LOOKS:
         out["look"] = "plain"                        # also for looks a newer version may have
     if type(out["scroll"]) not in (int, float) or not 0 <= out["scroll"] <= 20:
@@ -1091,11 +1095,11 @@ def team(sock, rate, nonstop=False):
                 img, x = more, x - left
                 if left:                             # the cursor is left to copies fast enough to blink it
                     still, frame = motion(img, t["size"])
-        pad = t["pad"]
-        if pad and LOOK in LOOKS and not t["scroll"] and not STACKED and INK == WHITE and pad <= y <= H - len(img) - pad:
-            img, still, y = pad_rows(img, t["size"], pad), pad_rows(still, t["size"], pad), y - pad
+        pad, top = t["pad"], t["pad_top"]
+        if (pad or top) and LOOK in LOOKS and not t["scroll"] and not STACKED and INK == WHITE and top <= y <= H - len(img) - pad:
+            img, still, y = pad_rows(img, t["size"], pad, top), pad_rows(still, t["size"], pad, top), y - top
             if frame:
-                frame = lambda now, inner=frame: (lambda key, c: (key, {(i, j + pad): v for (i, j), v in c.items()}))(*inner(now))
+                frame = lambda now, inner=frame: (lambda key, c: (key, {(i, j + top): v for (i, j), v in c.items()}))(*inner(now))
         print(f"\nTeam target: {len(img[0])}x{len(img)} at {x},{y}. Ctrl+C stops.", flush=True)
         if t["scroll"] and t["stack"] is False:
             scroll_watch(sock, t["x"], t["y"], rate, t["size"], t["scroll"], moved=refresh)

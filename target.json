@@ -10,5 +10,6 @@
   "look": "arcade",
   "decorate": true,
   "pad": 2,
+  "pad_top": 0,
   "date": "21-23 MAY"
 }
