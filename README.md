@@ -77,6 +77,7 @@ This is for people who can push to this repo. Edit `target.json`:
 | `date` | With `decorate`: text between the letters and the heart, in the same style and height but narrower, for example `"21-23 MAY"`. At size 5 that makes the badge 550 wide instead of 381. Leave it out for no date |
 | `pad_top` | Rows above only, if they should differ from `pad` |
 | `line` | 0 to 8: a dark line that many pixels high under the badge, with a light running along it (moved by copies with `--nonstop`) |
+| `right` | 0 to 40: extra columns of background on the right, with `decorate` |
 | `scroll` | `0`: still. A number: the text scrolls like a banner, that many dots per second (one line only). Each frame changes thousands of pixels, so keep it slow: `1` at size 5, `2` at size 3 |
 
 Stacked sizes: 3 = 127x47, 4 = 168x62, 5 = 209x77, 6 = 250x92. Three lines: 3 = 91x71, 4 = 120x94, 5 = 149x117, 6 = 178x140.

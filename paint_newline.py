@@ -143,7 +143,7 @@ def motion(img, size):
     """
     edge = LOOKS[LOOK][2]
     h, w = len(img), len(img[0])
-    off = {(x, y): INK for y in range(h) for x in range(w - 11, w) if img[y][x] == GOLD}      # the heart beats: gold, white
+    off = {(x, y): INK for y in range(h) for x in range(w - 31, w) if img[y][x] == GOLD}      # the heart beats: gold, white
     letters = {}
     for y in range(h):
         for x in range(w):
@@ -166,10 +166,11 @@ def motion(img, size):
     return still, frame
 
 
-def decorate(img, size, date=""):
+def decorate(img, size, date="", extra=0):
     """Add a > prompt on the left, a heart on the right and some sparkles. Letters stay where they are.
 
     With date, that text goes between the letters and the heart: same height and colours, but narrower.
+    extra adds that many columns of background on the right.
     Returns (wider image, how many pixels were added on the left).
     """
     if LOOK not in LOOKS or STACKED or INK != WHITE or size < 3:
@@ -178,7 +179,7 @@ def decorate(img, size, date=""):
     ds = max(2, round(size * 0.6))                   # how wide the date's dots are
     pad = 2 * ds + 2
     dw = (sum(4 if ch == " " else 6 for ch in date) - 1) * ds + 2 * pad if date else 0
-    h, w, left, right = len(img), len(img[0]), 2 * size, 2 * size + 2 + dw
+    h, w, left, right = len(img), len(img[0]), 2 * size, 2 * size + 2 + dw + extra
 
     def ground(x, y):
         v = y / (h - 1) * (len(cols) - 1)
@@ -213,7 +214,7 @@ def decorate(img, size, date=""):
         for x, y in text:
             out[y][x] = INK if (x, y + 1) in text else edge
     if size > 3:                                     # a small heart at the end, with the same shadow as the >
-        heart = [(total - 11 + c, h // 2 - 4 + n) for n, row in enumerate(HEART) for c, v in enumerate(row) if v == "#"]
+        heart = [(total - 11 - extra // 2 + c, h // 2 - 4 + n) for n, row in enumerate(HEART) for c, v in enumerate(row) if v == "#"]
         for rgb, off in ((shadow, 1), (GOLD, 0)):
             for x, y in heart:
                 dot(x + off, y + off, 1, rgb)
@@ -1027,6 +1028,9 @@ def read_target(url=TARGET):
     out["date"] = out["date"].upper().strip()
     if type(out["pad"]) is not int or not 0 <= out["pad"] <= 8:
         out["pad"] = 0
+    out["right"] = t.get("right", 0)
+    if type(out["right"]) is not int or not 0 <= out["right"] <= 40:
+        out["right"] = 0
     out["line"] = t.get("line", 0)
     if type(out["line"]) is not int or not 0 <= out["line"] <= 8:
         out["line"] = 0
@@ -1114,7 +1118,7 @@ def team(sock, rate, nonstop=False):
         img, x, y = badge(t["size"]), t["x"], t["y"]
         still, frame = img, None
         if t["decorate"] and not t["scroll"]:
-            more, left = decorate(img, t["size"], t["date"])
+            more, left = decorate(img, t["size"], t["date"], t["right"])
             if x >= left and x - left + len(more[0]) <= W:
                 img, x = more, x - left
                 if left:                             # the heart is left to copies fast enough to let it beat
