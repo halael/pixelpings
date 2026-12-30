@@ -42,6 +42,7 @@ LOOK = "plain"               # or one of LOOKS, for white on pink in one line
 LOOKS = {                    # pixel art: background from top to bottom, shadow, lower edge of the letters
     "arcade": (((0xFF, 0x2E, 0x6E), (0xE0, 0x1F, 0x7C), (0xB0, 0x18, 0x8A)), (0x5C, 0x0A, 0x4E), (0xFF, 0xC4, 0xDC)),
     "sunset": (((0xFF, 0x8A, 0x3D), (0xFF, 0x2E, 0x6E), (0x8A, 0x1C, 0x8C)), (0x4A, 0x0D, 0x52), (0xFF, 0xE3, 0xA8)),
+    "wine": (((0x60, 0x04, 0x34), (0x60, 0x04, 0x34)), (0xFF, 0x2E, 0x6E), (0xFF, 0xC4, 0xDC)),      # the colour of the block below
     "classic": (((0xFF, 0x2E, 0x6E), (0xFF, 0x2E, 0x6E)), (0xA8, 0x0F, 0x4A), (0xFF, 0xC4, 0xDC)),
 }
 BAYER = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))      # the classic dither pattern
@@ -241,7 +242,7 @@ def light_line(img, still, frame, rows):
 
     Takes and returns what motion() returns, plus img. The line is left to copies fast enough to move the light.
     """
-    dark, w, h = LOOKS[LOOK][1], len(img[0]), len(img)
+    dark, w, h = LOOKS[LOOK][0][-1] if LOOK == "wine" else LOOKS[LOOK][1], len(img[0]), len(img)
     tail = (INK, INK, SHINE, GOLD, (0xFF, 0x2E, 0x6E))       # from the front to the back
     run, rest = 4.5, 1.0                             # seconds for one pass, and between two passes
     img = img + [[dark] * w for _ in range(rows)]

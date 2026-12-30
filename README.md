@@ -71,7 +71,7 @@ This is for people who can push to this repo. Edit `target.json`:
 | `tight` | `true`: size 4 stacked becomes 168x57 instead of 168x62 |
 | `ground` | `pink` (white letters), `white` or `black` (pink letters). Use the colour the empty board has right now |
 | `active` | `false` pauses everyone |
-| `look` | `plain`, or pixel art: `arcade` (pink to purple), `sunset` (orange to purple) or `classic` (pink with a shadow). Only for white letters in one line that don't scroll |
+| `look` | `plain`, or pixel art: `arcade` (pink to purple), `sunset` (orange to purple) `wine` (dark, with a pink shadow) or `classic` (pink with a shadow). Only for white letters in one line that don't scroll |
 | `decorate` | `true`: adds a `>`, a cursor and sparkles to the pixel art badge. Copies with `--nonstop` also let the heart beat and run a shine over the letters every 30 seconds. Needs `size` × 2 free pixels on the left and `size` × 2 + 2 on the right. `x`, `y` stay the corner of the badge itself |
 | `pad` | 0 to 8: extra rows of background above and below the pixel art badge |
 | `date` | With `decorate`: text between the letters and the heart, in the same style and height but narrower, for example `"21-23 MAY"`. At size 5 that makes the badge 550 wide instead of 381. Leave it out for no date |
