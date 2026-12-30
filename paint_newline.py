@@ -18,10 +18,14 @@ One IPv6 ping paints one pixel.
                                             preview a scrolling banner (add --send --loop to paint it)
   options: --x 1416 --y 353 --size 2 --rate 300 --stack
 """
-import argparse, collections, errno, http.client, io, json, random, shutil, socket, struct, sys, threading, time, urllib.request, zlib
+import argparse, collections, errno, http.client, io, json, random, re, shutil, socket, struct, sys, threading, time, urllib.request, zlib
 
 STREAM = "https://pixelpings.ffmuc.net/api/stream?display=1"
 TARGET = "https://raw.githubusercontent.com/halael/pixelpings/main/target.json"
+# .../main/ above can lag behind main by minutes. So ask which commit main is on (the small request
+# "git fetch" starts with: always current, not rate limited) and read target.json from that commit.
+REFS = "https://github.com/halael/pixelpings.git/info/refs?service=git-upload-pack"
+TARGET_AT = "https://raw.githubusercontent.com/halael/pixelpings/{}/target.json"
 PREFIX = "2001:678:ed0:1225"
 W, H = 2560, 1440
 MAX_RATE = 48000            # the site's limit per /64, from /api/config
@@ -1024,9 +1028,20 @@ def set_look(stack, tight, ground, look="plain"):
     INK, PAPER = {"pink": (WHITE, PINK), "white": (PINK, WHITE), "black": (PINK, (0, 0, 0))}[ground]
 
 
+def main_commit():
+    """The commit the repo's main branch is on now, or None if GitHub can't be asked."""
+    try:
+        req = urllib.request.Request(REFS, headers={"User-Agent": "newline-painter"})
+        with urllib.request.urlopen(req, timeout=10) as res:
+            found = re.search(rb"([0-9a-f]{40}) refs/heads/main", res.read(200_000))
+        return found.group(1).decode() if found else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+
+
 def team(sock, rate, nonstop=False):
     """Paint the shared target and follow it whenever it changes."""
-    state = {"target": None, "next": 0, "live_again": 0}
+    state = {"target": None, "next": 0, "live_again": 0, "commit": None}
 
     def refresh_or_live():
         """Also stop the ordinary watching now and then, to try the live stream again."""
@@ -1036,9 +1051,15 @@ def team(sock, rate, nonstop=False):
         """True if the target changed. Keeps the old one if the new one can't be read."""
         if time.monotonic() < state["next"]:
             return False
-        state["next"] = time.monotonic() + random.uniform(60, 120)
+        state["next"] = time.monotonic() + random.uniform(15, 25)
+        commit = main_commit()
+        if commit and commit == state["commit"] and state["target"]:
+            return False                             # main hasn't moved, so neither has the target
+        if not commit:                               # GitHub's git side is down: the slow way, less often
+            state["next"] = time.monotonic() + random.uniform(60, 120)
         try:
-            new = read_target()
+            new = read_target(TARGET_AT.format(commit) if commit else TARGET)
+            state["commit"] = commit
             set_look(new["stack"], new["tight"], new["ground"], new["look"])
             img = badge(new["size"])
             if not (0 <= new["x"] <= W - len(img[0]) and 0 <= new["y"] <= H - len(img)):
